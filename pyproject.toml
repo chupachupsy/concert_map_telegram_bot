@@ -1,0 +1,8 @@
+[project]
+name = "concert-map-telegram-bot"
+version = "0.1.0"
+description = "Telegram bot service for Concert Map"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
