@@ -35,7 +35,12 @@ async def create_concert_group(concert: Concert) -> tuple[int, str]:
                     title=concert.group_title,
                 )
             )
-            chat = result.chats[0]
+            chats = getattr(result, "chats", None)
+            if chats is None:
+                chats = getattr(result.updates, "chats", None)
+            if not chats:
+                raise RuntimeError("Telegram не вернул созданную группу")
+            chat = chats[0]
             invite_error = None
             try:
                 await client(
