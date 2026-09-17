@@ -1,12 +1,66 @@
 from aiogram import F, Router
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.database.database import SessionLocal
-from app.services.concert_service import get_concert, list_concerts
+from app.services.concert_service import get_concert, list_concerts, save_group_chat_id
 from app.services.telegram_group_service import create_concert_group
+from app.services.social_source_service import add_social_source, list_social_sources
 
 router = Router()
+
+
+@router.message(Command("add_social"))
+async def add_social_handler(message: Message):
+    if not message.text:
+        return
+    parts = message.text.split()
+    if len(parts) < 4 or len(parts) > 5:
+        await message.answer(
+            "Использование:\n"
+            "/add_social ID платформа ссылка_на_профиль [ссылка_на_RSS]"
+        )
+        return
+
+    if not parts[1].isdigit():
+        await message.answer("ID концерта должен быть числом.")
+        return
+    concert_id = int(parts[1])
+    async with SessionLocal() as session:
+        concert = await get_concert(session, concert_id)
+    if concert is None:
+        await message.answer("Концерт не найден.")
+        return
+
+    await add_social_source(
+        concert_id,
+        parts[2].lower(),
+        parts[3],
+        parts[4] if len(parts) == 5 else None,
+    )
+    await message.answer("Соцсеть сохранена. Если указан RSS, бот начнёт мониторинг.")
+
+
+@router.message(Command("list_socials"))
+async def list_socials_handler(message: Message):
+    if not message.text:
+        return
+    parts = message.text.split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Использование: /list_socials ID_КОНЦЕРТА")
+        return
+
+    sources = await list_social_sources(int(parts[1]))
+    if not sources:
+        await message.answer("Для этого концерта соцсети не добавлены.")
+        return
+    lines = [
+        f"{source['platform']}: {source['profile_url']}\n"
+        f"RSS: {source['feed_url'] or 'не указан'}\n"
+        f"Последняя проверка: {source['last_checked_at'] or 'ещё не выполнялась'}"
+        for source in sources
+    ]
+    await message.answer("\n\n".join(lines))
 
 
 @router.message(CommandStart())
@@ -49,6 +103,8 @@ async def create_group_handler(callback: CallbackQuery):
             return
 
         chat_id, invite_error = await create_concert_group(concert)
+        async with SessionLocal() as session:
+            await save_group_chat_id(session, concert_id, chat_id)
     except Exception as error:
         await callback.message.answer(f"Не удалось создать группу: {error}")
         return
