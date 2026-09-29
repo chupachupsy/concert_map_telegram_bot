@@ -1,13 +1,55 @@
+import logging
+
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.database.database import SessionLocal
 from app.services.concert_service import get_concert, list_concerts, save_group_chat_id
-from app.services.telegram_group_service import create_concert_group
+from app.services.social_discovery_service import discover_artist_socials
 from app.services.social_source_service import add_social_source, list_social_sources
+from app.services.telegram_group_service import create_concert_group
 
 router = Router()
+logger = logging.getLogger(__name__)
+
+
+@router.message(Command("find_socials"))
+async def find_socials_handler(message: Message):
+    if not message.text:
+        return
+    parts = message.text.split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Использование: /find_socials ID_КОНЦЕРТА")
+        return
+
+    concert_id = int(parts[1])
+    async with SessionLocal() as session:
+        concert = await get_concert(session, concert_id)
+    if concert is None:
+        await message.answer("Концерт не найден.")
+        return
+
+    try:
+        found = await discover_artist_socials(concert_id, concert.artist_name)
+    except Exception:
+        logger.exception(
+            "MusicBrainz social discovery failed for concert_id=%s",
+            concert_id,
+        )
+        await message.answer("Не удалось выполнить поиск в MusicBrainz. Попробуйте позже.")
+        return
+
+    if found:
+        await message.answer(
+            f"MusicBrainz: найдено ссылок на соцсети: {found}. "
+            "Проверьте их командой /list_socials."
+        )
+    else:
+        await message.answer(
+            "В MusicBrainz не нашлось ссылок для точного совпадения артиста. "
+            "Проверьте имя артиста или добавьте ссылку вручную командой /add_social."
+        )
 
 
 @router.message(Command("add_social"))

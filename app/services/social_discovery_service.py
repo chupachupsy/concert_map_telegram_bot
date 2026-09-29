@@ -1,15 +1,17 @@
-import json
+import asyncio
 import re
+import time
+import unicodedata
 from urllib.parse import urlparse
-from xml.etree import ElementTree
 
 from aiohttp import ClientSession
 from sqlalchemy import text
 
-from app.config import YANDEX_API_KEY, YANDEX_FOLDER_ID
 from app.database.database import SessionLocal
 
 
+MUSICBRAINZ_API = "https://musicbrainz.org/ws/2"
+MUSICBRAINZ_USER_AGENT = "concert-map-telegram-bot/0.1.0"
 PLATFORM_DOMAINS = {
 	"youtube": ("youtube.com", "youtu.be"),
 	"vk": ("vk.com", "vk.ru"),
@@ -17,24 +19,19 @@ PLATFORM_DOMAINS = {
 	"instagram": ("instagram.com",),
 	"facebook": ("facebook.com",),
 	"tiktok": ("tiktok.com",),
+	"x": ("x.com", "twitter.com"),
+	"soundcloud": ("soundcloud.com",),
+	"bandcamp": ("bandcamp.com",),
 }
-
-KNOWN_ARTIST_PROFILES = {
-	"николай басков": [
-		"https://vk.com/nikolay_baskov_official",
-		"https://t.me/nikolaybaskov",
-		"https://www.instagram.com/nikolaybaskovofficial/",
-	],
-	"nikolay baskov": [
-		"https://vk.com/nikolay_baskov_official",
-		"https://t.me/nikolaybaskov",
-		"https://www.instagram.com/nikolaybaskovofficial/",
-	],
-}
+_musicbrainz_request_lock = asyncio.Lock()
+_last_musicbrainz_request = 0.0
 
 
 def _platform_for(url: str) -> str | None:
-	host = urlparse(url).netloc.lower().removeprefix("www.")
+	host = urlparse(url).hostname
+	if not host:
+		return None
+	host = host.lower().removeprefix("www.")
 	for platform, domains in PLATFORM_DOMAINS.items():
 		if any(host == domain or host.endswith(f".{domain}") for domain in domains):
 			return platform
@@ -42,78 +39,79 @@ def _platform_for(url: str) -> str | None:
 
 
 def _normalize_artist_name(name: str) -> str:
-	return re.sub(r"[^a-zа-я0-9]+", " ", name.lower().replace("ё", "е")).strip()
+	normalized = unicodedata.normalize("NFKD", name.casefold().replace("ё", "е"))
+	without_marks = "".join(char for char in normalized if not unicodedata.combining(char))
+	return re.sub(r"[^a-zа-я0-9]+", " ", without_marks).strip()
 
 
-def get_known_artist_profiles(artist_name: str) -> list[str]:
-	normalized = _normalize_artist_name(artist_name)
-	if not normalized:
-		return []
+def _select_exact_artist(artists: list[dict], artist_name: str) -> dict | None:
+	normalized_name = _normalize_artist_name(artist_name)
+	if not normalized_name:
+		return None
+	matches = [
+		artist
+		for artist in artists
+		if _normalize_artist_name(str(artist.get("name", ""))) == normalized_name
+	]
+	if len(matches) != 1:
+		return None
+	return matches[0]
 
-	for key, profiles in KNOWN_ARTIST_PROFILES.items():
-		if normalized == _normalize_artist_name(key):
-			return profiles[:]
 
-	if any(token in normalized for token in ("басков", "baskov")):
-		return KNOWN_ARTIST_PROFILES["николай басков"][:]
-	return []
+def _social_urls(artist: dict) -> dict[str, str]:
+	found = {}
+	for relation in artist.get("relations", []):
+		resource = relation.get("url", {}).get("resource")
+		if isinstance(resource, str):
+			platform = _platform_for(resource)
+			if platform:
+				found.setdefault(resource, platform)
+	return found
+
+
+async def _musicbrainz_get(http: ClientSession, path: str, params: dict) -> dict:
+	global _last_musicbrainz_request
+	async with _musicbrainz_request_lock:
+		delay = 1 - (time.monotonic() - _last_musicbrainz_request)
+		if delay > 0:
+			await asyncio.sleep(delay)
+		_last_musicbrainz_request = time.monotonic()
+		async with http.get(
+			f"{MUSICBRAINZ_API}/{path}",
+			params=params,
+			timeout=30,
+		) as response:
+			response.raise_for_status()
+			return await response.json()
 
 
 async def discover_artist_socials(concert_id: int, artist_name: str) -> int:
-	found: dict[str, str] = {}
-	for profile_url in get_known_artist_profiles(artist_name):
-		platform = _platform_for(profile_url)
-		if platform:
-			found.setdefault(profile_url, platform)
+	headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
+	async with ClientSession(headers=headers) as http:
+		search_results = await _musicbrainz_get(
+			http,
+			"artist/",
+			{"query": f'artist:"{artist_name}"', "fmt": "json", "limit": "10"},
+		)
 
-	if YANDEX_API_KEY and YANDEX_FOLDER_ID:
-		url = "https://searchapi.api.cloud.yandex.net/v2/web/search"
-		payload = {
-			"query": {
-				"search_type": "SEARCH_TYPE_RU",
-				"query_text": f'"{artist_name}" официальные соцсети',
-			},
-			"sort_spec": {"sort_mode": "SORT_MODE_BY_RELEVANCE"},
-			"group_spec": {
-				"group_mode": "GROUP_MODE_FLAT",
-				"groups_on_page": 10,
-				"docs_in_group": 3,
-			},
-			"folder_id": YANDEX_FOLDER_ID,
-			"region": "225",
-			"l10n": "LOCALIZATION_RU",
-			"max_passages": 1,
-			"response_format": "FORMAT_JSON",
-		}
-		try:
-			async with ClientSession(
-				headers={
-					"Authorization": f"Api-Key {YANDEX_API_KEY}",
-					"Content-Type": "application/json",
-					"User-Agent": "concert-map-bot/1.0",
-				}
-			) as http:
-				async with http.post(url, json=payload, timeout=30) as response:
-					body = await response.text()
-					print(
-						f"Social discovery: artist={artist_name!r}, "
-						f"status={response.status}, url={url}"
-					)
-					if response.status >= 400:
-						print(f"Yandex Search API response: {body[:1000]}")
-						response.raise_for_status()
-				for profile_url in _extract_urls(body):
-					platform = _platform_for(profile_url or "")
-					if platform and profile_url:
-						found.setdefault(profile_url, platform)
-		except Exception as error:
-			print(f"Social discovery failed for {artist_name}: {error}")
+		artist = _select_exact_artist(search_results.get("artists", []), artist_name)
+		if artist is None:
+			return 0
 
+		artist_id = artist.get("id")
+		if not artist_id:
+			raise ValueError("MusicBrainz returned a matching artist without an ID")
+
+		artist_details = await _musicbrainz_get(
+			http,
+			f"artist/{artist_id}",
+			{"inc": "url-rels", "fmt": "json"},
+		)
+
+	found = _social_urls(artist_details)
 	if not found:
-		print(f"Social discovery: no candidate URLs found for {artist_name!r}")
 		return 0
 
-	print(f"Social discovery: social_profiles={len(found)}")
 	async with SessionLocal() as session:
 		for profile_url, platform in found.items():
 			await session.execute(
@@ -132,34 +130,3 @@ async def discover_artist_socials(concert_id: int, artist_name: str) -> int:
 			)
 		await session.commit()
 	return len(found)
-
-
-def _extract_urls(body: str) -> list[str]:
-	urls: set[str] = set()
-	try:
-		data = json.loads(body)
-		_collect_json_urls(data, urls)
-		raw_data = data.get("rawData") if isinstance(data, dict) else None
-		if raw_data:
-			_collect_xml_urls(raw_data, urls)
-	except (json.JSONDecodeError, ElementTree.ParseError):
-		_collect_xml_urls(body, urls)
-	return sorted(urls)
-
-
-def _collect_json_urls(value: object, urls: set[str]) -> None:
-	if isinstance(value, str) and value.startswith(("http://", "https://")):
-		urls.add(value)
-	elif isinstance(value, dict):
-		for item in value.values():
-			_collect_json_urls(item, urls)
-	elif isinstance(value, list):
-		for item in value:
-			_collect_json_urls(item, urls)
-
-
-def _collect_xml_urls(raw_data: str, urls: set[str]) -> None:
-	root = ElementTree.fromstring(raw_data)
-	for element in root.iter():
-		if element.tag.rsplit("}", 1)[-1] == "url" and element.text:
-			urls.add(element.text.strip())

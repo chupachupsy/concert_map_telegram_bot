@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS concerts (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+UPDATE concerts
+SET group_chat_id = -group_chat_id
+WHERE group_chat_id > 0;
+
 CREATE INDEX IF NOT EXISTS concerts_date_idx ON concerts (date);
 
 CREATE TABLE IF NOT EXISTS artist_social_sources (
@@ -19,6 +23,7 @@ CREATE TABLE IF NOT EXISTS artist_social_sources (
     platform VARCHAR(32) NOT NULL,
     profile_url TEXT NOT NULL,
     feed_url TEXT,
+    telegram_last_message_id BIGINT,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     last_checked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

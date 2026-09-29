@@ -10,8 +10,6 @@ TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
 TELEGRAM_USER_SESSION = os.getenv("TELEGRAM_USER_SESSION", "telegram_user")
 BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
 TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY") or None
-YANDEX_API_KEY = os.getenv("YANDEX_API_KEY") or None
-YANDEX_FOLDER_ID = os.getenv("YANDEX_FOLDER_ID") or None
 SOCIAL_CHECK_INTERVAL_SECONDS = int(
     os.getenv("SOCIAL_CHECK_INTERVAL_SECONDS", "900")
 )

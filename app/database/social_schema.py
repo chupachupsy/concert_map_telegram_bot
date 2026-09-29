@@ -5,6 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 async def ensure_social_schema(engine: AsyncEngine) -> None:
 	statements = (
 		"""
+		UPDATE concerts
+		SET group_chat_id = -group_chat_id
+		WHERE group_chat_id > 0
+		""",
+		"""
 		CREATE TABLE IF NOT EXISTS artist_social_sources (
 			id BIGSERIAL PRIMARY KEY,
 			concert_id BIGINT NOT NULL REFERENCES concerts (id) ON DELETE CASCADE,
@@ -28,6 +33,10 @@ async def ensure_social_schema(engine: AsyncEngine) -> None:
 			posted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			UNIQUE (source_id, external_id)
 		)
+		""",
+		"""
+		ALTER TABLE artist_social_sources
+		ADD COLUMN IF NOT EXISTS telegram_last_message_id BIGINT
 		""",
 		"""
 		CREATE INDEX IF NOT EXISTS artist_social_sources_concert_idx

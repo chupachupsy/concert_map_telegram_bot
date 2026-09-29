@@ -8,6 +8,7 @@ from aiohttp import ClientSession
 from sqlalchemy import text
 
 from app.database.database import SessionLocal
+from app.services.social_telegram_service import check_telegram_sources
 
 
 @dataclass(frozen=True)
@@ -47,14 +48,16 @@ async def _load_feed(session: ClientSession, feed_url: str) -> list[SocialPost]:
 
 
 async def check_social_sources(bot: Bot) -> None:
+	await check_telegram_sources()
 	async with SessionLocal() as session:
 		result = await session.execute(
 			text(
 				"""
-				SELECT s.id, s.feed_url, c.group_chat_id
+				SELECT s.id, s.platform, s.feed_url, c.group_chat_id
 				FROM artist_social_sources s
 				JOIN concerts c ON c.id = s.concert_id
 				WHERE s.is_active AND s.feed_url IS NOT NULL
+				  AND s.platform <> 'telegram'
 				  AND c.group_chat_id IS NOT NULL
 				"""
 			)
@@ -108,7 +111,8 @@ async def check_social_sources(bot: Bot) -> None:
 
 				await bot.send_message(
 					chat_id=source["group_chat_id"],
-					text=f"{post.title}\n{post.url}",
+					text=f"Новая публикация ({source['platform']}):\n{post.url}",
+					disable_web_page_preview=True,
 				)
 
 
