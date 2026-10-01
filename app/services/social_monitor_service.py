@@ -53,12 +53,17 @@ async def check_social_sources(bot: Bot) -> None:
 		result = await session.execute(
 			text(
 				"""
-				SELECT s.id, s.platform, s.feed_url, c.group_chat_id
+				SELECT s.id, s.platform, s.feed_url,
+					g.telegram_chat_id AS group_chat_id
 				FROM artist_social_sources s
-				JOIN concerts c ON c.id = s.concert_id
+				JOIN events e ON e.id = s.event_id
+				JOIN LATERAL (
+					SELECT telegram_chat_id FROM groups
+					WHERE event_id = e.id AND telegram_chat_id IS NOT NULL
+					ORDER BY id DESC LIMIT 1
+				) g ON TRUE
 				WHERE s.is_active AND s.feed_url IS NOT NULL
 				  AND s.platform <> 'telegram'
-				  AND c.group_chat_id IS NOT NULL
 				"""
 			)
 		)

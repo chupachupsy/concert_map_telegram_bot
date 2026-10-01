@@ -85,7 +85,10 @@ async def _musicbrainz_get(http: ClientSession, path: str, params: dict) -> dict
 			return await response.json()
 
 
-async def discover_artist_socials(concert_id: int, artist_name: str) -> int:
+async def discover_artist_socials(event_id: int, artist_name: str | None) -> int:
+	if not artist_name:
+		return 0
+
 	headers = {"User-Agent": MUSICBRAINZ_USER_AGENT}
 	async with ClientSession(headers=headers) as http:
 		search_results = await _musicbrainz_get(
@@ -117,13 +120,13 @@ async def discover_artist_socials(concert_id: int, artist_name: str) -> int:
 			await session.execute(
 				text(
 					"""
-					INSERT INTO artist_social_sources (concert_id, platform, profile_url)
-					VALUES (:concert_id, :platform, :profile_url)
-					ON CONFLICT (concert_id, profile_url) DO NOTHING
+					INSERT INTO artist_social_sources (event_id, platform, profile_url)
+					VALUES (:event_id, :platform, :profile_url)
+					ON CONFLICT (event_id, profile_url) DO NOTHING
 					"""
 				),
 				{
-					"concert_id": concert_id,
+					"event_id": event_id,
 					"platform": platform,
 					"profile_url": profile_url,
 				},

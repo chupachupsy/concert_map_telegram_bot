@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 class Concert:
 	id: int
 	title: str
-	artist_name: str
+	artist_name: str | None
 	date: date | datetime | None
 	venue: str | None
 	group_chat_id: int | None
@@ -22,8 +22,12 @@ class Concert:
 async def list_concerts(session: AsyncSession) -> list[Concert]:
 	result = await session.execute(
 		text(
-			"SELECT id, title, artist_name, date, venue, group_chat_id "
-			"FROM concerts ORDER BY date NULLS LAST, id"
+			"SELECT e.id, e.title, e.artist_name, e.starts_at AS date, "
+			"e.place_name AS venue, "
+			"(SELECT g.telegram_chat_id FROM groups g "
+			"WHERE g.event_id = e.id AND g.telegram_chat_id IS NOT NULL "
+			"ORDER BY g.id DESC LIMIT 1) AS group_chat_id "
+			"FROM events e ORDER BY e.starts_at NULLS LAST, e.id"
 		)
 	)
 	return [Concert(**row) for row in result.mappings().all()]
@@ -32,8 +36,12 @@ async def list_concerts(session: AsyncSession) -> list[Concert]:
 async def get_concert(session: AsyncSession, concert_id: int) -> Concert | None:
 	result = await session.execute(
 		text(
-			"SELECT id, title, artist_name, date, venue, group_chat_id "
-			"FROM concerts WHERE id = :concert_id"
+			"SELECT e.id, e.title, e.artist_name, e.starts_at AS date, "
+			"e.place_name AS venue, "
+			"(SELECT g.telegram_chat_id FROM groups g "
+			"WHERE g.event_id = e.id AND g.telegram_chat_id IS NOT NULL "
+			"ORDER BY g.id DESC LIMIT 1) AS group_chat_id "
+			"FROM events e WHERE e.id = :concert_id"
 		),
 		{"concert_id": concert_id},
 	)
@@ -46,9 +54,8 @@ async def save_group_chat_id(
 ) -> None:
 	await session.execute(
 		text(
-			"UPDATE concerts SET group_chat_id = :group_chat_id, "
-			"group_created_at = NOW(), updated_at = NOW() "
-			"WHERE id = :concert_id"
+			"INSERT INTO groups (event_id, telegram_chat_id) "
+			"VALUES (:concert_id, :group_chat_id)"
 		),
 		{"concert_id": concert_id, "group_chat_id": group_chat_id},
 	)
