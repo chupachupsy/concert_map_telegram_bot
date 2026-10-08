@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -9,6 +10,8 @@ from sqlalchemy import text
 
 from app.database.database import SessionLocal
 from app.services.social_telegram_service import check_telegram_sources
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -68,14 +71,19 @@ async def check_social_sources(bot: Bot) -> None:
 			)
 		)
 		sources = result.mappings().all()
-	print(f"Social monitor: feed_sources={len(sources)}")
+	logger.info("Social monitor: feed_sources=%s", len(sources))
 
 	async with ClientSession(headers={"User-Agent": "concert-map-bot/1.0"}) as http:
 		for source in sources:
 			try:
 				posts = await _load_feed(http, source["feed_url"])
 			except Exception as error:
-				print(f"Social feed check failed ({source['feed_url']}): {error}")
+				logger.warning(
+					"Social feed check failed (source_id=%s url=%s): %s",
+					source["id"],
+					source["feed_url"],
+					error,
+				)
 				continue
 
 			async with SessionLocal() as session:
@@ -126,5 +134,5 @@ async def social_monitor_loop(bot: Bot, interval_seconds: int) -> None:
 		try:
 			await check_social_sources(bot)
 		except Exception as error:
-			print(f"Social monitor failed: {error}")
+			logger.exception("Social monitor failed: %s", error)
 		await asyncio.sleep(interval_seconds)

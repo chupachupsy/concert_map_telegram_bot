@@ -1,9 +1,12 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
 from app.services.social_discovery_service import (
 	_platform_for,
 	_normalize_artist_name,
 	_select_exact_artist,
 	_social_urls,
 )
+from app.services.social_source_service import add_social_source, delete_social_source
 
 
 def test_platform_recognizes_supported_social_urls():
@@ -38,11 +41,58 @@ def test_musicbrainz_relations_are_filtered_to_social_platforms():
 	artist = {
 		"relations": [
 			{"url": {"resource": "https://www.instagram.com/artist/"}},
+			{"url": {"resource": "https://instagram.com/artist"}},
 			{"url": {"resource": "https://artist.example.com"}},
 			{"url": {"resource": "not a url"}},
 		]
 	}
 
 	assert _social_urls(artist) == {
-		"https://www.instagram.com/artist/": "instagram",
+		"https://instagram.com/artist": "instagram",
 	}
+
+
+def test_add_social_source_rejects_platform_mismatch():
+	class DummySessionManager:
+		def __init__(self, session):
+			self.session = session
+
+		async def __aenter__(self):
+			return self.session
+
+		async def __aexit__(self, exc_type, exc, tb):
+			return False
+
+	session = AsyncMock()
+	with patch("app.services.social_source_service.SessionLocal", return_value=DummySessionManager(session)):
+		result = __import__("asyncio").run(
+			add_social_source(1, "youtube", "https://instagram.com/artist", None)
+		)
+
+	assert result is False
+	session.execute.assert_not_called()
+
+
+def test_delete_social_source_removes_matching_profile():
+	class DummySessionManager:
+		def __init__(self, session):
+			self.session = session
+
+		async def __aenter__(self):
+			return self.session
+
+		async def __aexit__(self, exc_type, exc, tb):
+			return False
+
+	session = AsyncMock()
+	result = MagicMock()
+	result.rowcount = 1
+	session.execute.return_value = result
+	with patch("app.services.social_source_service.SessionLocal", return_value=DummySessionManager(session)):
+		deleted = __import__("asyncio").run(
+			delete_social_source(1, "instagram", "https://instagram.com/artist")
+		)
+
+	assert deleted is True
+	assert "DELETE FROM artist_social_sources" in str(session.execute.await_args.args[0])
+	assert session.commit.await_count == 1

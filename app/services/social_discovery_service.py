@@ -58,14 +58,32 @@ def _select_exact_artist(artists: list[dict], artist_name: str) -> dict | None:
 	return matches[0]
 
 
+def _canonicalize_social_url(url: str) -> str | None:
+	if not isinstance(url, str):
+		return None
+	candidate = url.strip()
+	if not candidate:
+		return None
+	parsed = urlparse(candidate)
+	if not parsed.scheme or not parsed.netloc:
+		return None
+	host = parsed.hostname.lower() if parsed.hostname else ""
+	if not host:
+		return None
+	host = host.removeprefix("www.")
+	path = parsed.path.rstrip("/") if parsed.path and parsed.path != "/" else ""
+	return f"{parsed.scheme.lower()}://{host}{path}"
+
+
 def _social_urls(artist: dict) -> dict[str, str]:
 	found = {}
 	for relation in artist.get("relations", []):
-		resource = relation.get("url", {}).get("resource")
-		if isinstance(resource, str):
-			platform = _platform_for(resource)
-			if platform:
-				found.setdefault(resource, platform)
+		resource = _canonicalize_social_url(relation.get("url", {}).get("resource"))
+		if not resource:
+			continue
+		platform = _platform_for(resource)
+		if platform:
+			found.setdefault(resource, platform)
 	return found
 
 

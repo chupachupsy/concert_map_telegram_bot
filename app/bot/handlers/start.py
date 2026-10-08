@@ -7,7 +7,11 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from app.database.database import SessionLocal
 from app.services.concert_service import get_concert, list_concerts, save_group_chat_id
 from app.services.social_discovery_service import discover_artist_socials
-from app.services.social_source_service import add_social_source, list_social_sources
+from app.services.social_source_service import (
+    add_social_source,
+    delete_social_source,
+    list_social_sources,
+)
 from app.services.telegram_group_service import create_concert_group
 
 router = Router()
@@ -74,13 +78,47 @@ async def add_social_handler(message: Message):
         await message.answer("Концерт не найден.")
         return
 
-    await add_social_source(
+    saved = await add_social_source(
         concert_id,
         parts[2].lower(),
         parts[3],
         parts[4] if len(parts) == 5 else None,
     )
+    if not saved:
+        await message.answer(
+            "Не удалось сохранить соцсеть: проверьте платформу и ссылку на профиль. "
+            "Пример: /add_social 1 youtube https://www.youtube.com/@artist"
+        )
+        return
     await message.answer("Соцсеть сохранена. Если указан RSS, бот начнёт мониторинг.")
+
+
+@router.message(Command("delete_social"))
+async def delete_social_handler(message: Message):
+    if not message.text:
+        return
+    parts = message.text.split()
+    if len(parts) != 4:
+        await message.answer(
+            "Использование:\n"
+            "/delete_social ID_КОНЦЕРТА платформа ссылка_на_профиль"
+        )
+        return
+
+    if not parts[1].isdigit():
+        await message.answer("ID концерта должен быть числом.")
+        return
+
+    deleted = await delete_social_source(
+        int(parts[1]),
+        parts[2].lower(),
+        parts[3],
+    )
+    if not deleted:
+        await message.answer("Такой источник не найден или URL не соответствует платформе.")
+        return
+
+    await message.answer("Источник удалён из списка соцсетей концерта.")
 
 
 @router.message(Command("list_socials"))
@@ -97,7 +135,7 @@ async def list_socials_handler(message: Message):
         await message.answer("Для этого концерта соцсети не добавлены.")
         return
     lines = [
-        f"{source['platform']}: {source['profile_url']}\n"
+        f"{source['platform']} ({source['status']}): {source['profile_url']}\n"
         f"RSS: {source['feed_url'] or 'не указан'}\n"
         f"Последняя проверка: {source['last_checked_at'] or 'ещё не выполнялась'}"
         for source in sources
