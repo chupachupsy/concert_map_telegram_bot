@@ -74,6 +74,13 @@ async def ensure_social_schema(engine: AsyncEngine) -> None:
 		)
 		""",
 		"""
+		CREATE TABLE IF NOT EXISTS social_sync_state (
+			key TEXT PRIMARY KEY,
+			last_event_id BIGINT NOT NULL DEFAULT 0,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+		""",
+		"""
 		ALTER TABLE artist_social_sources
 		ADD COLUMN IF NOT EXISTS telegram_last_message_id BIGINT
 		""",

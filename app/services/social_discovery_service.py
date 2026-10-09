@@ -151,3 +151,55 @@ async def discover_artist_socials(event_id: int, artist_name: str | None) -> int
 			)
 		await session.commit()
 	return len(found)
+
+
+async def sync_backend_artist_socials() -> int:
+	async with SessionLocal() as session:
+		cursor = await session.scalar(
+			text(
+				"""
+				SELECT last_event_id
+				FROM social_sync_state
+				WHERE key = 'artist_socials'
+				"""
+			)
+		)
+		last_event_id = int(cursor) if cursor is not None else 0
+
+		result = await session.execute(
+			text(
+				"""
+				SELECT id, artist_name
+				FROM events
+				WHERE id > :last_event_id
+				  AND artist_name IS NOT NULL
+				  AND TRIM(artist_name) <> ''
+				ORDER BY id
+				"""
+			),
+			{"last_event_id": last_event_id},
+		)
+		events = result.mappings().all()
+
+		if not events:
+			return 0
+
+		total = 0
+		for event in events:
+			total += await discover_artist_socials(event["id"], event["artist_name"])
+
+		new_cursor = max(event["id"] for event in events)
+		await session.execute(
+			text(
+				"""
+				INSERT INTO social_sync_state (key, last_event_id)
+				VALUES ('artist_socials', :last_event_id)
+				ON CONFLICT (key) DO UPDATE
+				SET last_event_id = EXCLUDED.last_event_id,
+				    updated_at = NOW()
+				"""
+			),
+			{"last_event_id": new_cursor},
+		)
+		await session.commit()
+		return total

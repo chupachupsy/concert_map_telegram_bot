@@ -8,6 +8,7 @@ from app.config import BOT_TOKEN, SOCIAL_CHECK_INTERVAL_SECONDS, TELEGRAM_PROXY
 from app.bot.handlers.start import router as start_router
 from app.database.database import engine
 from app.database.social_schema import ensure_social_schema
+from app.services.social_discovery_service import sync_backend_artist_socials
 from app.services.social_monitor_service import social_monitor_loop
 
 
@@ -18,6 +19,7 @@ async def main():
 
     dp.include_router(start_router)
     await ensure_social_schema(engine)
+    await sync_backend_artist_socials()
     monitor_task = asyncio.create_task(
         social_monitor_loop(bot, SOCIAL_CHECK_INTERVAL_SECONDS)
     )

@@ -5,6 +5,7 @@ from app.services.social_discovery_service import (
 	_normalize_artist_name,
 	_select_exact_artist,
 	_social_urls,
+	sync_backend_artist_socials,
 )
 from app.services.social_source_service import add_social_source, delete_social_source
 
@@ -71,6 +72,44 @@ def test_add_social_source_rejects_platform_mismatch():
 
 	assert result is False
 	session.execute.assert_not_called()
+
+
+def test_sync_backend_artist_socials_reads_only_new_events_since_cursor():
+	class DummySessionManager:
+		def __init__(self, session):
+			self.session = session
+
+		async def __aenter__(self):
+			return self.session
+
+		async def __aexit__(self, exc_type, exc, tb):
+			return False
+
+	cursor_result = MagicMock()
+	cursor_result.scalar_one_or_none.return_value = 10
+	new_events_result = MagicMock()
+	new_events_result.mappings.return_value.all.return_value = [
+		{"id": 11, "artist_name": "Artist One"},
+		{"id": 12, "artist_name": "Artist Two"},
+	]
+	session = AsyncMock()
+	session.scalar.return_value = 10
+	session.execute.side_effect = [
+		new_events_result,
+		MagicMock(),
+	]
+
+	with patch("app.services.social_discovery_service.SessionLocal", return_value=DummySessionManager(session)), patch(
+		"app.services.social_discovery_service.discover_artist_socials",
+		side_effect=[2, 1],
+	) as discover:
+		count = __import__("asyncio").run(sync_backend_artist_socials())
+
+	assert count == 3
+	assert discover.await_args_list[0].args == (11, "Artist One")
+	assert discover.await_args_list[1].args == (12, "Artist Two")
+	assert "id > :last_event_id" in str(session.execute.await_args_list[0].args[0])
+	assert session.commit.await_count == 1
 
 
 def test_delete_social_source_removes_matching_profile():

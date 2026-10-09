@@ -9,6 +9,7 @@ from aiohttp import ClientSession
 from sqlalchemy import text
 
 from app.database.database import SessionLocal
+from app.services.social_discovery_service import sync_backend_artist_socials
 from app.services.social_telegram_service import check_telegram_sources
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ async def _load_feed(session: ClientSession, feed_url: str) -> list[SocialPost]:
 
 
 async def check_social_sources(bot: Bot) -> None:
+	await sync_backend_artist_socials()
 	await check_telegram_sources()
 	async with SessionLocal() as session:
 		result = await session.execute(

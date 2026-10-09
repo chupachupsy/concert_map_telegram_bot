@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS artist_social_sources (
     UNIQUE (event_id, profile_url)
 );
 
+CREATE TABLE IF NOT EXISTS social_sync_state (
+    key TEXT PRIMARY KEY,
+    last_event_id BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS artist_social_sources_event_idx
     ON artist_social_sources (event_id, is_active);
 
