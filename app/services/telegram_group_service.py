@@ -1,6 +1,6 @@
 import asyncio
 
-from telethon import functions
+from telethon import functions, types, utils
 
 from app.config import BOT_USERNAME
 from app.services.concert_service import Concert
@@ -11,10 +11,10 @@ _group_creation_lock = asyncio.Lock()
 
 
 def _bot_api_chat_id(chat_id: int) -> int:
-    return -abs(chat_id)
+    return utils.get_peer_id(types.PeerChannel(chat_id))
 
 
-async def create_concert_group(concert: Concert) -> tuple[int, str]:
+async def create_concert_group(concert: Concert) -> tuple[int, str, str]:
     async with _group_creation_lock:
         async with telegram_session_lock:
             client = create_telegram_client()
@@ -27,9 +27,11 @@ async def create_concert_group(concert: Concert) -> tuple[int, str]:
                     )
 
                 result = await client(
-                    functions.messages.CreateChatRequest(
-                        users=[],
+                    functions.channels.CreateChannelRequest(
                         title=concert.group_title,
+                        about="",
+                        megagroup=True,
+                        broadcast=False,
                     )
                 )
                 chats = getattr(result, "chats", None)
@@ -38,18 +40,26 @@ async def create_concert_group(concert: Concert) -> tuple[int, str]:
                 if not chats:
                     raise RuntimeError("Telegram не вернул созданную группу")
                 chat = chats[0]
+                username = f"concertmap_event_{concert.id}"
+                await client(
+                    functions.channels.UpdateUsernameRequest(
+                        channel=chat,
+                        username=username,
+                    )
+                )
                 invite_error = None
                 try:
                     await client(
-                        functions.messages.AddChatUserRequest(
-                            chat_id=chat.id,
-                            user_id=BOT_USERNAME,
-                            fwd_limit=0,
+                        functions.channels.InviteToChannelRequest(
+                            channel=chat,
+                            users=[BOT_USERNAME],
                         )
                     )
                 except Exception as error:
                     invite_error = str(error)
 
-                return _bot_api_chat_id(chat.id), invite_error or ""
+                invite_url = f"https://t.me/{username}"
+
+                return _bot_api_chat_id(chat.id), invite_url, invite_error or ""
             finally:
                 await client.disconnect()

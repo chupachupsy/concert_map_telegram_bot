@@ -4,12 +4,13 @@ Telegram Bot API не позволяет боту создавать групп�
 
 1. Получите `TELEGRAM_API_ID` и `TELEGRAM_API_HASH` на https://my.telegram.org.
 2. Заполните `.env` по образцу `.env.example`, включая имя бота без `@`.
-3. Запустите PostgreSQL и примените миграции из `concert_map_backend`. В `.env` бота укажите тот же `DATABASE_URL`, что и у backend. Бот использует таблицы `events` и `groups`; его соцтаблицы и `groups.telegram_chat_id` создаются при запуске.
-4. Один раз авторизуйте пользовательский аккаунт:
+3. Для создания групп с сайта задайте `TELEGRAM_GROUP_SERVICE_TOKEN` в `.env` бота и такой же `TELEGRAM_GROUP_SERVICE_URL` / `TELEGRAM_GROUP_SERVICE_TOKEN` в backend. Ограничьте доступ к адресу внутреннего сервиса портом/сетью приложения.
+4. Запустите PostgreSQL и примените миграции из `concert_map_backend`. В `.env` бота укажите тот же `DATABASE_URL`, что и у backend. Бот использует таблицы `events` и `groups`; его соцтаблицы и `groups.telegram_chat_id` создаются при запуске.
+5. Один раз авторизуйте пользовательский аккаунт:
 
 	`python scripts/authorize_telegram.py`
 
-5. Запустите бота и нажмите `/start`. Выберите событие, чтобы создать группу и пригласить бота.
+6. Запустите бота. Он создаёт публичную супергруппу с username вида `concertmap_event_<ID_концерта>` и ссылкой `https://t.me/<username>`. Username должен быть свободен в Telegram; если он уже занят, Telegram отклонит создание ссылки, и понадобится изменить префикс в `app/services/telegram_group_service.py`. Создателем и администратором Telegram-группы будет авторизованный Telethon-аккаунт. Для групп, созданных с сайта, участник сохраняется в базе backend; аккаунт сайта не привязывается и не получает права администратора Telegram.
 
 ## Команды бота
 

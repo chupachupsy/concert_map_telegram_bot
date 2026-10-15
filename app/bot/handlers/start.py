@@ -182,19 +182,21 @@ async def create_group_handler(callback: CallbackQuery):
             await callback.message.answer("Концерт не найден в базе данных.")
             return
 
-        chat_id, invite_error = await create_concert_group(concert)
+        chat_id, invite_url, invite_error = await create_concert_group(concert)
         async with SessionLocal() as session:
-            await save_group_chat_id(session, concert_id, chat_id)
+            await save_group_chat_id(session, concert_id, chat_id, invite_url)
     except Exception as error:
         await callback.message.answer(f"Не удалось создать группу: {error}")
         return
 
     if invite_error:
         await callback.message.answer(
-            f"Группа создана (ID: {chat_id}), но добавить бота не удалось:\n{invite_error}"
+            f"Группа создана: {invite_url}\n"
+            f"ID: {chat_id}. Не удалось добавить бота:\n{invite_error}"
         )
         return
 
     await callback.message.answer(
-        f"Группа «{concert.group_title}» создана, бот добавлен.\nID: {chat_id}"
+        f"Группа «{concert.group_title}» создана, бот добавлен.\n"
+        f"Ссылка: {invite_url}\nID: {chat_id}"
     )

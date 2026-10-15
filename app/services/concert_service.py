@@ -16,7 +16,11 @@ class Concert:
 
 	@property
 	def group_title(self) -> str:
-		return f"{self.title} - {self.date:%d.%m.%Y}" if self.date else self.title
+		artist_name = self.artist_name.strip() if self.artist_name else ""
+		title = f"{artist_name} — {self.title.strip()}" if artist_name else self.title.strip()
+		if self.date:
+			title = f"{title} — {self.date:%d.%m.%Y}"
+		return title[:128].rstrip()
 
 
 async def list_concerts(session: AsyncSession) -> list[Concert]:
@@ -50,13 +54,21 @@ async def get_concert(session: AsyncSession, concert_id: int) -> Concert | None:
 
 
 async def save_group_chat_id(
-	session: AsyncSession, concert_id: int, group_chat_id: int
+	session: AsyncSession,
+	concert_id: int,
+	group_chat_id: int,
+	invite_url: str,
 ) -> None:
 	await session.execute(
 		text(
-			"INSERT INTO groups (event_id, telegram_chat_id) "
-			"VALUES (:concert_id, :group_chat_id)"
+			"INSERT INTO groups (event_id, telegram_chat_id, telegram_invite_url, "
+			"shared_accommodation, current_people_count) "
+			"VALUES (:concert_id, :group_chat_id, :invite_url, FALSE, 0)"
 		),
-		{"concert_id": concert_id, "group_chat_id": group_chat_id},
+		{
+			"concert_id": concert_id,
+			"group_chat_id": group_chat_id,
+			"invite_url": invite_url,
+		},
 	)
 	await session.commit()

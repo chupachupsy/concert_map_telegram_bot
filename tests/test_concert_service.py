@@ -53,12 +53,13 @@ def test_get_concert_maps_backend_event_columns():
 def test_save_group_chat_inserts_into_backend_groups():
 	session = AsyncMock()
 
-	asyncio.run(save_group_chat_id(session, 7, -123))
+	asyncio.run(save_group_chat_id(session, 7, -123, "https://t.me/+invite"))
 
 	query = str(session.execute.await_args.args[0])
-	assert "INSERT INTO groups (event_id, telegram_chat_id)" in query
+	assert "INSERT INTO groups (event_id, telegram_chat_id, telegram_invite_url" in query
 	assert session.execute.await_args.args[1] == {
 		"concert_id": 7,
 		"group_chat_id": -123,
+		"invite_url": "https://t.me/+invite",
 	}
 	session.commit.assert_awaited_once()
