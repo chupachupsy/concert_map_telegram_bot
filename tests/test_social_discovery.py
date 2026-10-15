@@ -6,6 +6,7 @@ from app.services.social_discovery_service import (
 	_select_exact_artist,
 	_social_urls,
 	sync_backend_artist_socials,
+	sync_backend_artist_socials_on_startup,
 )
 from app.services.social_source_service import add_social_source, delete_social_source
 
@@ -110,6 +111,23 @@ def test_sync_backend_artist_socials_reads_only_new_events_since_cursor():
 	assert discover.await_args_list[1].args == (12, "Artist Two")
 	assert "id > :last_event_id" in str(session.execute.await_args_list[0].args[0])
 	assert session.commit.await_count == 1
+
+
+def test_startup_social_sync_does_not_fail_when_musicbrainz_is_unavailable():
+	from aiohttp import ClientResponseError
+
+	with patch(
+		"app.services.social_discovery_service.sync_backend_artist_socials",
+		side_effect=ClientResponseError(
+			request_info=MagicMock(),
+			history=(),
+			status=503,
+			message="Service Temporarily Unavailable",
+		),
+	):
+		count = __import__("asyncio").run(sync_backend_artist_socials_on_startup())
+
+	assert count == 0
 
 
 def test_delete_social_source_removes_matching_profile():

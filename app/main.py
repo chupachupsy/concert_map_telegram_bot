@@ -17,7 +17,9 @@ from app.bot.handlers.start import router as start_router
 from app.database.database import engine
 from app.database.social_schema import ensure_social_schema
 from app.services.group_http_service import create_group_http_app
-from app.services.social_discovery_service import sync_backend_artist_socials
+from app.services.social_discovery_service import (
+    sync_backend_artist_socials_on_startup,
+)
 from app.services.social_monitor_service import social_monitor_loop
 
 
@@ -28,7 +30,7 @@ async def main():
 
     dp.include_router(start_router)
     await ensure_social_schema(engine)
-    await sync_backend_artist_socials()
+    await sync_backend_artist_socials_on_startup()
     monitor_task = asyncio.create_task(
         social_monitor_loop(bot, SOCIAL_CHECK_INTERVAL_SECONDS)
     )

@@ -1,15 +1,17 @@
 import asyncio
+import logging
 import re
 import time
 import unicodedata
 from urllib.parse import urlparse
 
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientSession
 from sqlalchemy import text
 
 from app.database.database import SessionLocal
 
 
+logger = logging.getLogger(__name__)
 MUSICBRAINZ_API = "https://musicbrainz.org/ws/2"
 MUSICBRAINZ_USER_AGENT = "concert-map-telegram-bot/0.1.0"
 PLATFORM_DOMAINS = {
@@ -203,3 +205,14 @@ async def sync_backend_artist_socials() -> int:
 		)
 		await session.commit()
 		return total
+
+
+async def sync_backend_artist_socials_on_startup() -> int:
+	try:
+		return await sync_backend_artist_socials()
+	except ClientError:
+		logger.exception(
+			"MusicBrainz is unavailable during startup; artist social discovery "
+			"will be retried the next time the bot starts"
+		)
+		return 0
