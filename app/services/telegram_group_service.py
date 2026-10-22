@@ -68,7 +68,7 @@ async def create_concert_group(
                                 channel=chat,
                                 user_id=BOT_USERNAME,
                                 admin_rights=types.ChatAdminRights(add_admins=True),
-                                rank="Group administration",
+                                rank="Admin",
                             )
                         )
                     except Exception as error:
