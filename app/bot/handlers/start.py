@@ -13,7 +13,12 @@ from aiogram.types import (
 )
 
 from app.database.database import SessionLocal
-from app.services.concert_service import get_concert, list_concerts, save_group_chat_id
+from app.services.concert_service import (
+    Concert,
+    get_concert,
+    list_concerts,
+    save_group_chat_id,
+)
 from app.services.social_discovery_service import discover_artist_socials
 from app.services.social_source_service import (
     add_social_source,
@@ -28,6 +33,7 @@ from app.services.telegram_group_service import create_concert_group
 
 router = Router()
 logger = logging.getLogger(__name__)
+CONCERTS_PER_PAGE = 8
 
 
 @router.message(Command("find_socials"))
@@ -164,22 +170,73 @@ async def start_handler(message: Message):
         await message.answer("В базе пока нет концертов.")
         return
 
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=concert.group_title,
-                    callback_data=f"create_group:{concert.id}",
-                )
-            ]
-            for concert in concerts
-        ]
-    )
     await message.answer(
-        "Привет!\n"
-        "Выберите концерт, для которого создать группу:",
-        reply_markup=keyboard,
+        _concert_page_text(0, len(concerts)),
+        reply_markup=_concert_page_keyboard(concerts, 0),
     )
+
+
+def _concert_page_text(page: int, concert_count: int) -> str:
+    page_count = (concert_count + CONCERTS_PER_PAGE - 1) // CONCERTS_PER_PAGE
+    return (
+        "Привет!\n"
+        "Выберите концерт, для которого создать группу:\n"
+        f"Страница {page + 1} из {page_count}"
+    )
+
+
+def _concert_page_keyboard(
+    concerts: list[Concert],
+    page: int,
+) -> InlineKeyboardMarkup:
+    start = page * CONCERTS_PER_PAGE
+    page_concerts = concerts[start : start + CONCERTS_PER_PAGE]
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=concert.group_title,
+                callback_data=f"create_group:{concert.id}",
+            )
+        ]
+        for concert in page_concerts
+    ]
+
+    navigation = []
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton(
+                text="◀️ Назад",
+                callback_data=f"concert_page:{page - 1}",
+            )
+        )
+    if start + CONCERTS_PER_PAGE < len(concerts):
+        navigation.append(
+            InlineKeyboardButton(
+                text="Дальше ▶️",
+                callback_data=f"concert_page:{page + 1}",
+            )
+        )
+    if navigation:
+        rows.append(navigation)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("concert_page:"))
+async def concert_page_handler(callback: CallbackQuery):
+    page = int(callback.data.split(":", maxsplit=1)[1])
+    async with SessionLocal() as session:
+        concerts = await list_concerts(session)
+
+    if not concerts:
+        await callback.answer("Концертов больше нет.", show_alert=True)
+        return
+    last_page = (len(concerts) - 1) // CONCERTS_PER_PAGE
+    page = min(max(page, 0), last_page)
+    await callback.message.edit_text(
+        _concert_page_text(page, len(concerts)),
+        reply_markup=_concert_page_keyboard(concerts, page),
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("create_group:"))
@@ -254,9 +311,9 @@ async def first_group_member_handler(event: ChatMemberUpdated):
             can_delete_messages=True,
             can_invite_users=True,
             can_restrict_members=True,
+            can_promote_members=False,
             can_pin_messages=True,
             can_manage_video_chats=True,
-            can_manage_topics=True,
         )
         if not promoted:
             raise RuntimeError("Telegram did not confirm the admin promotion")

@@ -67,7 +67,15 @@ async def create_concert_group(
                             functions.channels.EditAdminRequest(
                                 channel=chat,
                                 user_id=BOT_USERNAME,
-                                admin_rights=types.ChatAdminRights(add_admins=True),
+                                admin_rights=types.ChatAdminRights(
+                                    change_info=True,
+                                    delete_messages=True,
+                                    ban_users=True,
+                                    invite_users=True,
+                                    pin_messages=True,
+                                    add_admins=True,
+                                    manage_call=True,
+                                ),
                                 rank="Admin",
                             )
                         )

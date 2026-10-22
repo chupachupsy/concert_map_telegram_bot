@@ -5,6 +5,43 @@ from unittest.mock import AsyncMock
 from aiogram.enums import ChatMemberStatus
 
 import app.bot.handlers.start as start_handler
+from app.services.concert_service import Concert
+
+
+def _concerts(count):
+	return [
+		Concert(
+			id=concert_id,
+			title=f"Concert {concert_id}",
+			artist_name=None,
+			date=None,
+			venue=None,
+			group_chat_id=None,
+		)
+		for concert_id in range(1, count + 1)
+	]
+
+
+def test_concert_picker_limits_buttons_and_adds_page_navigation():
+	concerts = _concerts(20)
+
+	first_page = start_handler._concert_page_keyboard(concerts, 0)
+	second_page = start_handler._concert_page_keyboard(concerts, 1)
+	last_page = start_handler._concert_page_keyboard(concerts, 2)
+
+	assert len(first_page.inline_keyboard) == start_handler.CONCERTS_PER_PAGE + 1
+	assert first_page.inline_keyboard[-1][0].callback_data == "concert_page:1"
+	assert len(second_page.inline_keyboard) == start_handler.CONCERTS_PER_PAGE + 1
+	assert second_page.inline_keyboard[-1][0].callback_data == "concert_page:0"
+	assert second_page.inline_keyboard[-1][1].callback_data == "concert_page:2"
+	assert len(last_page.inline_keyboard) == 5
+	assert last_page.inline_keyboard[-1][0].callback_data == "concert_page:1"
+
+
+def test_concert_picker_shows_previous_page_button():
+	keyboard = start_handler._concert_page_keyboard(_concerts(20), 1)
+
+	assert keyboard.inline_keyboard[-1][0].callback_data == "concert_page:0"
 
 
 def _join_event(
@@ -45,9 +82,9 @@ def test_first_group_member_is_promoted(monkeypatch):
 		"can_delete_messages": True,
 		"can_invite_users": True,
 		"can_restrict_members": True,
+		"can_promote_members": False,
 		"can_pin_messages": True,
 		"can_manage_video_chats": True,
-		"can_manage_topics": True,
 	}
 	release.assert_not_awaited()
 

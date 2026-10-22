@@ -88,4 +88,10 @@ def test_create_concert_group_creates_public_supergroup(monkeypatch):
 		if isinstance(request, functions.channels.EditAdminRequest)
 	)
 	assert admin_request.admin_rights.add_admins is True
+	assert admin_request.admin_rights.change_info is True
+	assert admin_request.admin_rights.delete_messages is True
+	assert admin_request.admin_rights.ban_users is True
+	assert admin_request.admin_rights.invite_users is True
+	assert admin_request.admin_rights.pin_messages is True
+	assert admin_request.admin_rights.manage_call is True
 	assert len(admin_request.rank) <= 16
