@@ -57,7 +57,12 @@ def test_create_concert_group_creates_public_supergroup(monkeypatch):
 		group_chat_id=None,
 	)
 
-	result = asyncio.run(telegram_group_service.create_concert_group(concert))
+	result = asyncio.run(
+		telegram_group_service.create_concert_group(
+			concert,
+			enable_creator_admin=True,
+		)
+	)
 
 	assert result == (-1000000012345, "https://t.me/concertmap_event_1", "")
 	create_request = next(
@@ -77,3 +82,9 @@ def test_create_concert_group_creates_public_supergroup(monkeypatch):
 		isinstance(request, functions.channels.InviteToChannelRequest)
 		for request in client.requests
 	)
+	admin_request = next(
+		request
+		for request in client.requests
+		if isinstance(request, functions.channels.EditAdminRequest)
+	)
+	assert admin_request.admin_rights.add_admins is True

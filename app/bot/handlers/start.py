@@ -2,7 +2,14 @@ import logging
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from app.database.database import SessionLocal
 from app.services.concert_service import get_concert, list_concerts, save_group_chat_id
@@ -182,7 +189,10 @@ async def create_group_handler(callback: CallbackQuery):
             await callback.message.answer("Концерт не найден в базе данных.")
             return
 
-        chat_id, invite_url, invite_error = await create_concert_group(concert)
+        chat_id, invite_url, invite_error = await create_concert_group(
+            concert,
+            enable_creator_admin=True,
+        )
         async with SessionLocal() as session:
             await save_group_chat_id(session, concert_id, chat_id, invite_url)
     except Exception as error:
@@ -192,11 +202,105 @@ async def create_group_handler(callback: CallbackQuery):
     if invite_error:
         await callback.message.answer(
             f"Группа создана: {invite_url}\n"
-            f"ID: {chat_id}. Не удалось добавить бота:\n{invite_error}"
+            f"ID: {chat_id}.\n{invite_error}"
         )
         return
 
     await callback.message.answer(
         f"Группа «{concert.group_title}» создана, бот добавлен.\n"
-        f"Ссылка: {invite_url}\nID: {chat_id}"
+        "Чтобы получить права администратора, вступите в группу и нажмите кнопку ниже.\n"
+        f"Ссылка: {invite_url}\nID: {chat_id}",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Открыть группу", url=invite_url)],
+                [
+                    InlineKeyboardButton(
+                        text="Я вступил — выдать права администратора",
+                        callback_data=(
+                            f"promote_creator:{chat_id}:{callback.from_user.id}"
+                        ),
+                    )
+                ],
+            ]
+        ),
+    )
+
+
+@router.callback_query(F.data.startswith("promote_creator:"))
+async def promote_creator_handler(callback: CallbackQuery):
+    _, group_chat_id_text, creator_id_text = callback.data.split(":", maxsplit=2)
+    group_chat_id = int(group_chat_id_text)
+    creator_id = int(creator_id_text)
+    if callback.from_user.id != creator_id:
+        await callback.answer(
+            "Эта кнопка доступна только пользователю, создавшему группу.",
+            show_alert=True,
+        )
+        return
+    await callback.answer()
+
+    try:
+        group = await callback.bot.get_chat(chat_id=group_chat_id)
+        member = await callback.bot.get_chat_member(
+            chat_id=group_chat_id,
+            user_id=creator_id,
+        )
+        if member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED} or (
+            member.status == ChatMemberStatus.RESTRICTED
+            and not member.is_member
+        ):
+            await callback.message.answer(
+                "Сначала вступите в группу, затем нажмите кнопку ещё раз.",
+                reply_markup=(
+                    InlineKeyboardMarkup(
+                        inline_keyboard=[
+                            [
+                                InlineKeyboardButton(
+                                    text="Открыть группу",
+                                    url=f"https://t.me/{group.username}",
+                                )
+                            ]
+                        ]
+                    )
+                    if group.username
+                    else None
+                ),
+            )
+            return
+
+        if member.status in {
+            ChatMemberStatus.CREATOR,
+            ChatMemberStatus.ADMINISTRATOR,
+        }:
+            await callback.message.answer("Вы уже администратор этой группы.")
+            return
+
+        promoted = await callback.bot.promote_chat_member(
+            chat_id=group_chat_id,
+            user_id=creator_id,
+            can_manage_chat=True,
+            can_change_info=True,
+            can_delete_messages=True,
+            can_invite_users=True,
+            can_restrict_members=True,
+            can_pin_messages=True,
+            can_manage_video_chats=True,
+            can_manage_topics=True,
+        )
+        if not promoted:
+            raise RuntimeError("Telegram did not confirm the admin promotion")
+    except (TelegramBadRequest, RuntimeError):
+        logger.exception(
+            "Failed promoting group creator: group_chat_id=%s user_id=%s",
+            group_chat_id,
+            creator_id,
+        )
+        await callback.message.answer(
+            "Не удалось выдать права администратора. "
+            "Убедитесь, что вы вступили в группу, и попробуйте ещё раз."
+        )
+        return
+
+    await callback.message.answer(
+        f"Вы назначены администратором группы «{group.title}»."
     )

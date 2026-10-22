@@ -14,7 +14,10 @@ def _bot_api_chat_id(chat_id: int) -> int:
     return utils.get_peer_id(types.PeerChannel(chat_id))
 
 
-async def create_concert_group(concert: Concert) -> tuple[int, str, str]:
+async def create_concert_group(
+    concert: Concert,
+    enable_creator_admin: bool = False,
+) -> tuple[int, str, str]:
     async with _group_creation_lock:
         async with telegram_session_lock:
             client = create_telegram_client()
@@ -56,7 +59,23 @@ async def create_concert_group(concert: Concert) -> tuple[int, str, str]:
                         )
                     )
                 except Exception as error:
-                    invite_error = str(error)
+                    invite_error = f"Не удалось добавить бота в группу: {error}"
+
+                if enable_creator_admin and invite_error is None:
+                    try:
+                        await client(
+                            functions.channels.EditAdminRequest(
+                                channel=chat,
+                                user_id=BOT_USERNAME,
+                                admin_rights=types.ChatAdminRights(add_admins=True),
+                                rank="Group administration",
+                            )
+                        )
+                    except Exception as error:
+                        invite_error = (
+                            "Не удалось подготовить бота для выдачи прав "
+                            f"администратора: {error}"
+                        )
 
                 invite_url = f"https://t.me/{username}"
 
