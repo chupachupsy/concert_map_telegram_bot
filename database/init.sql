@@ -1,4 +1,5 @@
 ALTER TABLE groups ADD COLUMN IF NOT EXISTS telegram_chat_id BIGINT;
+ALTER TABLE groups ADD COLUMN IF NOT EXISTS telegram_admin_claimed_by BIGINT;
 
 CREATE TABLE IF NOT EXISTS artist_social_sources (
     id BIGSERIAL PRIMARY KEY,

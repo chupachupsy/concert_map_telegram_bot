@@ -3,9 +3,10 @@ import logging
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.enums import ChatMemberStatus
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     CallbackQuery,
+    ChatMemberUpdated,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -18,6 +19,10 @@ from app.services.social_source_service import (
     add_social_source,
     delete_social_source,
     list_social_sources,
+)
+from app.services.telegram_admin_service import (
+    claim_first_group_admin,
+    release_first_group_admin_claim,
 )
 from app.services.telegram_group_service import create_concert_group
 
@@ -208,76 +213,42 @@ async def create_group_handler(callback: CallbackQuery):
 
     await callback.message.answer(
         f"Группа «{concert.group_title}» создана, бот добавлен.\n"
-        "Чтобы получить права администратора, вступите в группу и нажмите кнопку ниже.\n"
+        "Первый участник, вступивший в группу, автоматически получит права администратора.\n"
         f"Ссылка: {invite_url}\nID: {chat_id}",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text="Открыть группу", url=invite_url)],
-                [
-                    InlineKeyboardButton(
-                        text="Я вступил — выдать права администратора",
-                        callback_data=(
-                            f"promote_creator:{chat_id}:{callback.from_user.id}"
-                        ),
-                    )
-                ],
             ]
         ),
     )
 
 
-@router.callback_query(F.data.startswith("promote_creator:"))
-async def promote_creator_handler(callback: CallbackQuery):
-    _, group_chat_id_text, creator_id_text = callback.data.split(":", maxsplit=2)
-    group_chat_id = int(group_chat_id_text)
-    creator_id = int(creator_id_text)
-    if callback.from_user.id != creator_id:
-        await callback.answer(
-            "Эта кнопка доступна только пользователю, создавшему группу.",
-            show_alert=True,
-        )
+@router.chat_member()
+async def first_group_member_handler(event: ChatMemberUpdated):
+    if event.chat.type != "supergroup":
         return
-    await callback.answer()
+    member = event.new_chat_member
+    if member.user.is_bot or member.status != ChatMemberStatus.MEMBER:
+        return
+
+    previous = event.old_chat_member
+    if previous.status in {
+        ChatMemberStatus.MEMBER,
+        ChatMemberStatus.ADMINISTRATOR,
+        ChatMemberStatus.CREATOR,
+    } or (
+        previous.status == ChatMemberStatus.RESTRICTED and previous.is_member
+    ):
+        return
+
+    group_id = await claim_first_group_admin(event.chat.id, member.user.id)
+    if group_id is None:
+        return
 
     try:
-        group = await callback.bot.get_chat(chat_id=group_chat_id)
-        member = await callback.bot.get_chat_member(
-            chat_id=group_chat_id,
-            user_id=creator_id,
-        )
-        if member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED} or (
-            member.status == ChatMemberStatus.RESTRICTED
-            and not member.is_member
-        ):
-            await callback.message.answer(
-                "Сначала вступите в группу, затем нажмите кнопку ещё раз.",
-                reply_markup=(
-                    InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [
-                                InlineKeyboardButton(
-                                    text="Открыть группу",
-                                    url=f"https://t.me/{group.username}",
-                                )
-                            ]
-                        ]
-                    )
-                    if group.username
-                    else None
-                ),
-            )
-            return
-
-        if member.status in {
-            ChatMemberStatus.CREATOR,
-            ChatMemberStatus.ADMINISTRATOR,
-        }:
-            await callback.message.answer("Вы уже администратор этой группы.")
-            return
-
-        promoted = await callback.bot.promote_chat_member(
-            chat_id=group_chat_id,
-            user_id=creator_id,
+        promoted = await event.bot.promote_chat_member(
+            chat_id=event.chat.id,
+            user_id=member.user.id,
             can_manage_chat=True,
             can_change_info=True,
             can_delete_messages=True,
@@ -289,18 +260,17 @@ async def promote_creator_handler(callback: CallbackQuery):
         )
         if not promoted:
             raise RuntimeError("Telegram did not confirm the admin promotion")
-    except (TelegramBadRequest, RuntimeError):
+    except (TelegramAPIError, RuntimeError):
+        await release_first_group_admin_claim(group_id, member.user.id)
         logger.exception(
-            "Failed promoting group creator: group_chat_id=%s user_id=%s",
-            group_chat_id,
-            creator_id,
-        )
-        await callback.message.answer(
-            "Не удалось выдать права администратора. "
-            "Убедитесь, что вы вступили в группу, и попробуйте ещё раз."
+            "Failed promoting first group member: group_chat_id=%s user_id=%s",
+            event.chat.id,
+            member.user.id,
         )
         return
 
-    await callback.message.answer(
-        f"Вы назначены администратором группы «{group.title}»."
+    logger.info(
+        "Promoted first group member to administrator: group_chat_id=%s user_id=%s",
+        event.chat.id,
+        member.user.id,
     )

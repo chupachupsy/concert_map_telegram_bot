@@ -30,8 +30,9 @@ def test_internal_endpoint_requires_token(monkeypatch):
 def test_internal_endpoint_creates_group_with_event_artist_and_invite(monkeypatch):
     captured = {}
 
-    async def create_group(concert):
+    async def create_group(concert, enable_creator_admin=False):
         captured["concert"] = concert
+        captured["enable_creator_admin"] = enable_creator_admin
         return -123, "https://t.me/+invite", ""
 
     async def json_body():
@@ -58,6 +59,7 @@ def test_internal_endpoint_creates_group_with_event_artist_and_invite(monkeypatc
         "invite_url": "https://t.me/+invite",
     }
     concert = captured["concert"]
+    assert captured["enable_creator_admin"] is True
     assert (concert.id, concert.title, concert.artist_name, concert.venue) == (
         7,
         "Summer show",

@@ -44,7 +44,10 @@ async def create_group(request: web.Request) -> web.Response:
 		group_chat_id=None,
 	)
 	try:
-		chat_id, invite_url, invite_error = await create_concert_group(concert)
+		chat_id, invite_url, invite_error = await create_concert_group(
+			concert,
+			enable_creator_admin=True,
+		)
 	except Exception:
 		logger.exception("Failed creating Telegram group for event %s", data.event_id)
 		return web.json_response(
