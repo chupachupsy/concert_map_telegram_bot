@@ -59,7 +59,10 @@ def _join_event(
 			status=new_status,
 			user=SimpleNamespace(id=user_id, is_bot=is_bot),
 		),
-		bot=SimpleNamespace(promote_chat_member=AsyncMock(return_value=True)),
+		bot=SimpleNamespace(
+			promote_chat_member=AsyncMock(return_value=True),
+			send_message=AsyncMock(),
+		),
 	)
 
 
@@ -125,3 +128,5 @@ def test_failed_promotion_releases_first_member_claim(monkeypatch):
 	asyncio.run(start_handler.first_group_member_handler(event))
 
 	release.assert_awaited_once_with(7, 55)
+	event.bot.send_message.assert_awaited_once()
+	assert event.bot.send_message.await_args.kwargs["chat_id"] == -100123

@@ -324,6 +324,22 @@ async def first_group_member_handler(event: ChatMemberUpdated):
             event.chat.id,
             member.user.id,
         )
+        try:
+            await event.bot.send_message(
+                chat_id=event.chat.id,
+                text=(
+                    "Не удалось автоматически назначить первого участника "
+                    "администратором. Владелец группы должен выдать боту "
+                    "права на управление чатом и добавление администраторов. "
+                    "После этого выйдите из группы и вступите снова."
+                ),
+            )
+        except TelegramAPIError:
+            logger.exception(
+                "Failed notifying group about admin promotion failure: "
+                "group_chat_id=%s",
+                event.chat.id,
+            )
         return
 
     logger.info(

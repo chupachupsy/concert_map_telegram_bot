@@ -94,4 +94,5 @@ def test_create_concert_group_creates_public_supergroup(monkeypatch):
 	assert admin_request.admin_rights.invite_users is True
 	assert admin_request.admin_rights.pin_messages is True
 	assert admin_request.admin_rights.manage_call is True
+	assert admin_request.admin_rights.other is True
 	assert len(admin_request.rank) <= 16

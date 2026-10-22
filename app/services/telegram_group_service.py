@@ -75,6 +75,7 @@ async def create_concert_group(
                                     pin_messages=True,
                                     add_admins=True,
                                     manage_call=True,
+                                    other=True,
                                 ),
                                 rank="Admin",
                             )
