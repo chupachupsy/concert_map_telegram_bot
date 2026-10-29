@@ -35,6 +35,7 @@ async def create_concert_group(
                         about="",
                         megagroup=True,
                         broadcast=False,
+                        forum=True,
                     )
                 )
                 chats = getattr(result, "chats", None)
@@ -43,6 +44,22 @@ async def create_concert_group(
                 if not chats:
                     raise RuntimeError("Telegram не вернул созданную группу")
                 chat = chats[0]
+                create_forum_topic = getattr(
+                    functions.channels,
+                    "CreateForumTopicRequest",
+                    None,
+                )
+                if create_forum_topic is not None:
+                    topic_request = create_forum_topic(
+                        channel=chat,
+                        title="#general",
+                    )
+                else:
+                    topic_request = functions.messages.CreateForumTopicRequest(
+                        peer=chat,
+                        title="#general",
+                    )
+                await client(topic_request)
                 username = f"concertmap_event_{concert.id}"
                 await client(
                     functions.channels.UpdateUsernameRequest(
@@ -91,3 +108,18 @@ async def create_concert_group(
                 return _bot_api_chat_id(chat.id), invite_url, invite_error or ""
             finally:
                 await client.disconnect()
+
+
+async def leave_concert_group_as_creator(username: str) -> None:
+    async with telegram_session_lock:
+        client = create_telegram_client()
+        await client.connect()
+        try:
+            if not await client.is_user_authorized():
+                raise RuntimeError(
+                    "Пользовательский Telegram-аккаунт не авторизован."
+                )
+            channel = await client.get_input_entity(username)
+            await client(functions.channels.LeaveChannelRequest(channel=channel))
+        finally:
+            await client.disconnect()

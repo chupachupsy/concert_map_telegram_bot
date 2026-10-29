@@ -45,10 +45,11 @@ def test_instagram_feed_post_url_is_sent_to_linked_telegram_group(monkeypatch):
 		"sync_backend_artist_socials",
 		AsyncMock(),
 	)
+	telegram_sources_check = AsyncMock()
 	monkeypatch.setattr(
 		social_monitor_service,
 		"check_telegram_sources",
-		AsyncMock(),
+		telegram_sources_check,
 	)
 	monkeypatch.setattr(
 		social_monitor_service,
@@ -67,6 +68,7 @@ def test_instagram_feed_post_url_is_sent_to_linked_telegram_group(monkeypatch):
 
 	asyncio.run(social_monitor_service.check_social_sources(bot))
 
+	telegram_sources_check.assert_awaited_once_with(bot)
 	bot.send_message.assert_awaited_once_with(
 		chat_id=-100123,
 		text=(

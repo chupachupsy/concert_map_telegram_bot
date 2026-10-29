@@ -53,7 +53,7 @@ async def _load_feed(session: ClientSession, feed_url: str) -> list[SocialPost]:
 
 async def check_social_sources(bot: Bot) -> None:
 	await sync_backend_artist_socials()
-	await check_telegram_sources()
+	await check_telegram_sources(bot)
 	async with SessionLocal() as session:
 		result = await session.execute(
 			text(

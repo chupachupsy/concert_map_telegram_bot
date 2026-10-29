@@ -2,9 +2,10 @@ import logging
 import re
 from urllib.parse import urlparse
 
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from sqlalchemy import text
 from telethon import TelegramClient
-from telethon.errors import ChatForwardsRestrictedError
 from telethon.tl.types import Message as TelegramMessage
 
 from app.database.database import SessionLocal
@@ -137,18 +138,43 @@ async def _advance_cursor(source_id: int, message_id: int) -> None:
 
 
 async def _forward_message(
-	client: TelegramClient,
+	bot: Bot,
 	destination_chat_id: int,
+	source_username: str,
 	source_id: int,
 	message: TelegramMessage,
 ) -> None:
 	if not await _reserve_message(source_id, message):
 		return
 	try:
-		await client.forward_messages(
-			entity=destination_chat_id,
-			messages=message,
+		await bot.forward_message(
+			chat_id=destination_chat_id,
+			from_chat_id=f"@{source_username}",
+			message_id=message.id,
 		)
+	except TelegramAPIError as error:
+		logger.warning(
+			"Bot API could not forward Telegram post; sending its text and source "
+			"link instead: source_id=%s message_id=%s error=%s",
+			source_id,
+			message.id,
+			error,
+		)
+		post_url = f"https://t.me/{source_username}/{message.id}"
+		post_text = (message.message or "").strip()
+		if post_text:
+			post_text = post_text[:3500]
+			text_to_send = f"{post_text}\n\nОригинал: {post_url}"
+		else:
+			text_to_send = f"Новая публикация в Telegram:\n{post_url}"
+		try:
+			await bot.send_message(
+				chat_id=destination_chat_id,
+				text=text_to_send,
+			)
+		except Exception:
+			await _forget_failed_forward(source_id, message.id)
+			raise
 	except Exception:
 		await _forget_failed_forward(source_id, message.id)
 		raise
@@ -185,7 +211,7 @@ async def _initialize_cursor(
 	return latest_id
 
 
-async def _process_source(client: TelegramClient, source: dict) -> None:
+async def _process_source(client: TelegramClient, bot: Bot, source: dict) -> None:
 	username = _channel_username(source["profile_url"])
 	if not username:
 		logger.warning(
@@ -201,20 +227,12 @@ async def _process_source(client: TelegramClient, source: dict) -> None:
 		for message in reversed(messages):
 			try:
 				await _forward_message(
-					client,
+					bot,
 					source["group_chat_id"],
+					username,
 					source["source_id"],
 					message,
 				)
-			except ChatForwardsRestrictedError:
-				logger.warning(
-					"Telegram source protects this post from forwarding: "
-					"source_id=%s message_id=%s",
-					source["source_id"],
-					message.id,
-				)
-				await _advance_cursor(source["source_id"], message.id)
-				continue
 			except Exception:
 				logger.exception(
 					"Failed forwarding Telegram post: source_id=%s message_id=%s",
@@ -232,7 +250,7 @@ async def _process_source(client: TelegramClient, source: dict) -> None:
 		return
 
 
-async def check_telegram_sources() -> None:
+async def check_telegram_sources(bot: Bot) -> None:
 	sources = await _get_telegram_sources()
 	if not sources:
 		return
@@ -246,6 +264,6 @@ async def check_telegram_sources() -> None:
 					"authorize it before monitoring Telegram sources."
 				)
 			for source in sources:
-				await _process_source(client, source)
+				await _process_source(client, bot, source)
 		finally:
 			await client.disconnect()

@@ -29,7 +29,10 @@ from app.services.telegram_admin_service import (
     claim_first_group_admin,
     release_first_group_admin_claim,
 )
-from app.services.telegram_group_service import create_concert_group
+from app.services.telegram_group_service import (
+    create_concert_group,
+    leave_concert_group_as_creator,
+)
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -342,8 +345,51 @@ async def first_group_member_handler(event: ChatMemberUpdated):
             )
         return
 
+    username = event.chat.username
+    if not username:
+        logger.error(
+            "Cannot leave group as creator because it has no public username: "
+            "group_chat_id=%s",
+            event.chat.id,
+        )
+        await event.bot.send_message(
+            chat_id=event.chat.id,
+            text=(
+                "Первый участник назначен администратором, но аккаунт-создатель "
+                "не смог автоматически выйти: у группы не найден публичный username."
+            ),
+        )
+        return
+
+    try:
+        await leave_concert_group_as_creator(username)
+    except Exception:
+        logger.exception(
+            "Failed leaving group as creator after promoting first member: "
+            "group_chat_id=%s user_id=%s",
+            event.chat.id,
+            member.user.id,
+        )
+        try:
+            await event.bot.send_message(
+                chat_id=event.chat.id,
+                text=(
+                    "Первый участник назначен администратором, но аккаунт-создатель "
+                    "не смог автоматически выйти. Для передачи владельца выйдите "
+                    "из группы вручную."
+                ),
+            )
+        except TelegramAPIError:
+            logger.exception(
+                "Failed notifying group about creator leave failure: "
+                "group_chat_id=%s",
+                event.chat.id,
+            )
+        return
+
     logger.info(
-        "Promoted first group member to administrator: group_chat_id=%s user_id=%s",
+        "Promoted first group member and left as creator: "
+        "group_chat_id=%s user_id=%s",
         event.chat.id,
         member.user.id,
     )
