@@ -5,43 +5,15 @@ from unittest.mock import AsyncMock
 from aiogram.enums import ChatMemberStatus
 
 import app.bot.handlers.start as start_handler
-from app.services.concert_service import Concert
 
 
-def _concerts(count):
-	return [
-		Concert(
-			id=concert_id,
-			title=f"Concert {concert_id}",
-			artist_name=None,
-			date=None,
-			venue=None,
-			group_chat_id=None,
-		)
-		for concert_id in range(1, count + 1)
-	]
+def test_start_directs_group_creation_to_the_website():
+	message = SimpleNamespace(answer=AsyncMock())
 
+	asyncio.run(start_handler.start_handler(message))
 
-def test_concert_picker_limits_buttons_and_adds_page_navigation():
-	concerts = _concerts(20)
-
-	first_page = start_handler._concert_page_keyboard(concerts, 0)
-	second_page = start_handler._concert_page_keyboard(concerts, 1)
-	last_page = start_handler._concert_page_keyboard(concerts, 2)
-
-	assert len(first_page.inline_keyboard) == start_handler.CONCERTS_PER_PAGE + 1
-	assert first_page.inline_keyboard[-1][0].callback_data == "concert_page:1"
-	assert len(second_page.inline_keyboard) == start_handler.CONCERTS_PER_PAGE + 1
-	assert second_page.inline_keyboard[-1][0].callback_data == "concert_page:0"
-	assert second_page.inline_keyboard[-1][1].callback_data == "concert_page:2"
-	assert len(last_page.inline_keyboard) == 5
-	assert last_page.inline_keyboard[-1][0].callback_data == "concert_page:1"
-
-
-def test_concert_picker_shows_previous_page_button():
-	keyboard = start_handler._concert_page_keyboard(_concerts(20), 1)
-
-	assert keyboard.inline_keyboard[-1][0].callback_data == "concert_page:0"
+	message.answer.assert_awaited_once()
+	assert "на сайте" in message.answer.await_args.args[0]
 
 
 def _join_event(
@@ -56,7 +28,7 @@ def _join_event(
 		chat=SimpleNamespace(
 			id=-100123,
 			type=chat_type,
-			username="concertmap_event_1",
+			username="concertmap_group_7",
 		),
 		old_chat_member=SimpleNamespace(status=old_status, is_member=False),
 		new_chat_member=SimpleNamespace(
@@ -86,7 +58,7 @@ def test_first_group_member_is_promoted(monkeypatch):
 	asyncio.run(start_handler.first_group_member_handler(event))
 
 	claim.assert_awaited_once_with(-100123, 55)
-	leave_creator.assert_awaited_once_with("concertmap_event_1")
+	leave_creator.assert_awaited_once_with("concertmap_group_7")
 	event.bot.promote_chat_member.assert_awaited_once()
 	assert event.bot.promote_chat_member.await_args.kwargs == {
 		"chat_id": -100123,

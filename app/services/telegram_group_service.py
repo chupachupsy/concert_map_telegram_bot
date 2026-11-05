@@ -16,6 +16,7 @@ def _bot_api_chat_id(chat_id: int) -> int:
 
 async def create_concert_group(
     concert: Concert,
+    group_id: int,
     enable_creator_admin: bool = False,
 ) -> tuple[int, str, str]:
     async with _group_creation_lock:
@@ -35,7 +36,7 @@ async def create_concert_group(
                         about="",
                         megagroup=True,
                         broadcast=False,
-                        forum=True,
+                        forum=False,
                     )
                 )
                 chats = getattr(result, "chats", None)
@@ -44,23 +45,7 @@ async def create_concert_group(
                 if not chats:
                     raise RuntimeError("Telegram не вернул созданную группу")
                 chat = chats[0]
-                create_forum_topic = getattr(
-                    functions.channels,
-                    "CreateForumTopicRequest",
-                    None,
-                )
-                if create_forum_topic is not None:
-                    topic_request = create_forum_topic(
-                        channel=chat,
-                        title="#general",
-                    )
-                else:
-                    topic_request = functions.messages.CreateForumTopicRequest(
-                        peer=chat,
-                        title="#general",
-                    )
-                await client(topic_request)
-                username = f"concertmap_event_{concert.id}"
+                username = f"concertmap_group_{group_id}"
                 await client(
                     functions.channels.UpdateUsernameRequest(
                         channel=chat,

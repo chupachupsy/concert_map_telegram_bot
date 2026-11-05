@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class CreateTelegramGroupRequest(BaseModel):
+	group_id: int = Field(gt=0)
 	event_id: int = Field(gt=0)
 	title: str = Field(min_length=1, max_length=500)
 	artist_name: str | None = Field(default=None, max_length=500)
@@ -46,6 +47,7 @@ async def create_group(request: web.Request) -> web.Response:
 	try:
 		chat_id, invite_url, invite_error = await create_concert_group(
 			concert,
+			group_id=data.group_id,
 			enable_creator_admin=True,
 		)
 	except Exception:

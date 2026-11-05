@@ -60,11 +60,12 @@ def test_create_concert_group_creates_public_supergroup(monkeypatch):
 	result = asyncio.run(
 		telegram_group_service.create_concert_group(
 			concert,
+			group_id=17,
 			enable_creator_admin=True,
 		)
 	)
 
-	assert result == (-1000000012345, "https://t.me/concertmap_event_1", "")
+	assert result == (-1000000012345, "https://t.me/concertmap_group_17", "")
 	create_request = next(
 		request
 		for request in client.requests
@@ -72,27 +73,13 @@ def test_create_concert_group_creates_public_supergroup(monkeypatch):
 	)
 	assert create_request.title == "The Artist — Summer show — 16.10.2026"
 	assert create_request.megagroup is True
-	assert create_request.forum is True
-	topic_request_types = [functions.messages.CreateForumTopicRequest]
-	channel_topic_request = getattr(
-		functions.channels,
-		"CreateForumTopicRequest",
-		None,
-	)
-	if channel_topic_request is not None:
-		topic_request_types.append(channel_topic_request)
-	topic_request = next(
-		request
-		for request in client.requests
-		if isinstance(request, tuple(topic_request_types))
-	)
-	assert topic_request.title == "#general"
+	assert create_request.forum is False
 	username_request = next(
 		request
 		for request in client.requests
 		if isinstance(request, functions.channels.UpdateUsernameRequest)
 	)
-	assert username_request.username == "concertmap_event_1"
+	assert username_request.username == "concertmap_group_17"
 	assert any(
 		isinstance(request, functions.channels.InviteToChannelRequest)
 		for request in client.requests
@@ -126,7 +113,7 @@ def test_creator_leaves_group_by_username(monkeypatch):
 			return True
 
 		async def get_input_entity(self, username):
-			assert username == "concertmap_event_1"
+			assert username == "concertmap_group_7"
 			return SimpleNamespace(channel_id=12345)
 
 		async def __call__(self, request):
@@ -140,7 +127,7 @@ def test_creator_leaves_group_by_username(monkeypatch):
 	monkeypatch.setattr(telegram_group_service, "telegram_session_lock", asyncio.Lock())
 
 	asyncio.run(
-		telegram_group_service.leave_concert_group_as_creator("concertmap_event_1")
+		telegram_group_service.leave_concert_group_as_creator("concertmap_group_7")
 	)
 
 	assert len(client.requests) == 1

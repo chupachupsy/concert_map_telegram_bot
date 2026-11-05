@@ -1,24 +1,16 @@
 import logging
 
-from aiogram import F, Router
+from aiogram import Router
 from aiogram.filters import Command, CommandStart
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
-    CallbackQuery,
     ChatMemberUpdated,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     Message,
 )
 
 from app.database.database import SessionLocal
-from app.services.concert_service import (
-    Concert,
-    get_concert,
-    list_concerts,
-    save_group_chat_id,
-)
+from app.services.concert_service import get_concert
 from app.services.social_discovery_service import discover_artist_socials
 from app.services.social_source_service import (
     add_social_source,
@@ -30,13 +22,11 @@ from app.services.telegram_admin_service import (
     release_first_group_admin_claim,
 )
 from app.services.telegram_group_service import (
-    create_concert_group,
     leave_concert_group_as_creator,
 )
 
 router = Router()
 logger = logging.getLogger(__name__)
-CONCERTS_PER_PAGE = 8
 
 
 @router.message(Command("find_socials"))
@@ -166,120 +156,9 @@ async def list_socials_handler(message: Message):
 
 @router.message(CommandStart())
 async def start_handler(message: Message):
-    async with SessionLocal() as session:
-        concerts = await list_concerts(session)
-
-    if not concerts:
-        await message.answer("В базе пока нет концертов.")
-        return
-
     await message.answer(
-        _concert_page_text(0, len(concerts)),
-        reply_markup=_concert_page_keyboard(concerts, 0),
-    )
-
-
-def _concert_page_text(page: int, concert_count: int) -> str:
-    page_count = (concert_count + CONCERTS_PER_PAGE - 1) // CONCERTS_PER_PAGE
-    return (
-        "Привет!\n"
-        "Выберите концерт, для которого создать группу:\n"
-        f"Страница {page + 1} из {page_count}"
-    )
-
-
-def _concert_page_keyboard(
-    concerts: list[Concert],
-    page: int,
-) -> InlineKeyboardMarkup:
-    start = page * CONCERTS_PER_PAGE
-    page_concerts = concerts[start : start + CONCERTS_PER_PAGE]
-    rows = [
-        [
-            InlineKeyboardButton(
-                text=concert.group_title,
-                callback_data=f"create_group:{concert.id}",
-            )
-        ]
-        for concert in page_concerts
-    ]
-
-    navigation = []
-    if page > 0:
-        navigation.append(
-            InlineKeyboardButton(
-                text="◀️ Назад",
-                callback_data=f"concert_page:{page - 1}",
-            )
-        )
-    if start + CONCERTS_PER_PAGE < len(concerts):
-        navigation.append(
-            InlineKeyboardButton(
-                text="Дальше ▶️",
-                callback_data=f"concert_page:{page + 1}",
-            )
-        )
-    if navigation:
-        rows.append(navigation)
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-@router.callback_query(F.data.startswith("concert_page:"))
-async def concert_page_handler(callback: CallbackQuery):
-    page = int(callback.data.split(":", maxsplit=1)[1])
-    async with SessionLocal() as session:
-        concerts = await list_concerts(session)
-
-    if not concerts:
-        await callback.answer("Концертов больше нет.", show_alert=True)
-        return
-    last_page = (len(concerts) - 1) // CONCERTS_PER_PAGE
-    page = min(max(page, 0), last_page)
-    await callback.message.edit_text(
-        _concert_page_text(page, len(concerts)),
-        reply_markup=_concert_page_keyboard(concerts, page),
-    )
-    await callback.answer()
-
-
-@router.callback_query(F.data.startswith("create_group:"))
-async def create_group_handler(callback: CallbackQuery):
-    await callback.answer()
-    concert_id = int(callback.data.split(":", maxsplit=1)[1])
-
-    try:
-        async with SessionLocal() as session:
-            concert = await get_concert(session, concert_id)
-        if concert is None:
-            await callback.message.answer("Концерт не найден в базе данных.")
-            return
-
-        chat_id, invite_url, invite_error = await create_concert_group(
-            concert,
-            enable_creator_admin=True,
-        )
-        async with SessionLocal() as session:
-            await save_group_chat_id(session, concert_id, chat_id, invite_url)
-    except Exception as error:
-        await callback.message.answer(f"Не удалось создать группу: {error}")
-        return
-
-    if invite_error:
-        await callback.message.answer(
-            f"Группа создана: {invite_url}\n"
-            f"ID: {chat_id}.\n{invite_error}"
-        )
-        return
-
-    await callback.message.answer(
-        f"Группа «{concert.group_title}» создана, бот добавлен.\n"
-        "Первый участник, вступивший в группу, автоматически получит права администратора.\n"
-        f"Ссылка: {invite_url}\nID: {chat_id}",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="Открыть группу", url=invite_url)],
-            ]
-        ),
+        "Группу для концерта можно создать на сайте: выберите мероприятие "
+        "и задайте параметры группы."
     )
 
 
