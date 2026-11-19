@@ -9,6 +9,19 @@ TELEGRAM_API_ID = os.getenv("TELEGRAM_API_ID")
 TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
 TELEGRAM_USER_SESSION = os.getenv("TELEGRAM_USER_SESSION", "telegram_user")
 BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
+TELEGRAM_MODERATION_TOKEN = os.getenv("TELEGRAM_MODERATION_TOKEN") or None
+_telegram_admin_ids = os.getenv("TELEGRAM_ADMIN_IDS", "")
+try:
+	TELEGRAM_ADMIN_IDS = frozenset(
+		int(value.strip())
+		for value in _telegram_admin_ids.split(",")
+		if value.strip()
+	)
+except ValueError as error:
+	raise ValueError("TELEGRAM_ADMIN_IDS must be comma-separated integer IDs") from error
+if any(user_id <= 0 for user_id in TELEGRAM_ADMIN_IDS):
+	raise ValueError("TELEGRAM_ADMIN_IDS must contain positive IDs")
 TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY") or None
 TELEGRAM_GROUP_SERVICE_TOKEN = os.getenv("TELEGRAM_GROUP_SERVICE_TOKEN") or None
 TELEGRAM_GROUP_SERVICE_HOST = os.getenv("TELEGRAM_GROUP_SERVICE_HOST", "127.0.0.1")

@@ -51,6 +51,18 @@ async def _load_feed(session: ClientSession, feed_url: str) -> list[SocialPost]:
 		return _parse_feed(await response.read())
 
 
+async def _forget_failed_post(source_id: int, external_id: str) -> None:
+	async with SessionLocal() as session:
+		await session.execute(
+			text(
+				"DELETE FROM social_posts "
+				"WHERE source_id = :source_id AND external_id = :external_id"
+			),
+			{"source_id": source_id, "external_id": external_id},
+		)
+		await session.commit()
+
+
 async def check_social_sources(bot: Bot) -> None:
 	await sync_backend_artist_socials()
 	await check_telegram_sources(bot)
@@ -124,11 +136,15 @@ async def check_social_sources(bot: Bot) -> None:
 				if not is_new:
 					continue
 
-				await bot.send_message(
-					chat_id=source["group_chat_id"],
-					text=f"Новая публикация ({source['platform']}):\n{post.url}",
-					disable_web_page_preview=True,
-				)
+				try:
+					await bot.send_message(
+						chat_id=source["group_chat_id"],
+						text=f"Новая публикация ({source['platform']}):\n{post.url}",
+						disable_web_page_preview=True,
+					)
+				except Exception:
+					await _forget_failed_post(source["id"], post.external_id)
+					raise
 
 
 async def social_monitor_loop(bot: Bot, interval_seconds: int) -> None:

@@ -2,13 +2,18 @@ import logging
 
 from aiogram import Router
 from aiogram.filters import Command, CommandStart
+from aiogram import F
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
+    CallbackQuery,
     ChatMemberUpdated,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
 )
 
+from app.config import TELEGRAM_ADMIN_IDS
 from app.database.database import SessionLocal
 from app.services.concert_service import get_concert
 from app.services.social_discovery_service import discover_artist_socials
@@ -24,9 +29,112 @@ from app.services.telegram_admin_service import (
 from app.services.telegram_group_service import (
     leave_concert_group_as_creator,
 )
+from app.services.telegram_moderation_service import (
+    list_pending_submissions,
+    review_submission,
+)
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+
+def _submission_keyboard(submission_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Добавить",
+                    callback_data=f"event_submission:approve:{submission_id}",
+                ),
+                InlineKeyboardButton(
+                    text="Отклонить",
+                    callback_data=f"event_submission:reject:{submission_id}",
+                ),
+            ]
+        ]
+    )
+
+
+def _format_submission(submission: dict) -> str:
+    fields = (
+        f"Заявка #{submission['id']}: {submission['title']}",
+        f"Дата: {submission.get('starts_at') or 'не указана'}",
+        f"Место: {submission.get('venue_name') or 'не указано'}",
+        f"Город: {submission.get('city') or 'не указан'}",
+        f"Исполнитель: {submission.get('artist_name') or 'не указан'}",
+        f"Автор: {submission.get('user_name') or 'не указан'}",
+    )
+    website_url = submission.get("website_url")
+    if website_url:
+        fields += (f"Ссылка: {website_url}",)
+    return "\n".join(fields)
+
+
+@router.message(Command("pending_events"))
+async def pending_events_handler(message: Message):
+    if not message.from_user or message.from_user.id not in TELEGRAM_ADMIN_IDS:
+        await message.answer("Команда доступна только администраторам.")
+        return
+
+    try:
+        submissions = await list_pending_submissions(message.from_user.id)
+    except Exception:
+        logger.exception(
+            "Failed loading pending event submissions for Telegram admin %s",
+            message.from_user.id,
+        )
+        await message.answer("Не удалось загрузить заявки. Проверьте связь с backend.")
+        return
+
+    if not submissions:
+        await message.answer("Новых заявок на события нет.")
+        return
+
+    for submission in submissions:
+        await message.answer(
+            _format_submission(submission),
+            reply_markup=_submission_keyboard(submission["id"]),
+        )
+
+
+@router.callback_query(F.data.startswith("event_submission:"))
+async def review_submission_callback(callback: CallbackQuery):
+    if callback.from_user.id not in TELEGRAM_ADMIN_IDS:
+        await callback.answer("Действие доступно только администраторам.", show_alert=True)
+        return
+
+    parts = (callback.data or "").split(":")
+    if len(parts) != 3 or parts[1] not in {"approve", "reject"} or not parts[2].isdigit():
+        await callback.answer("Некорректная команда.", show_alert=True)
+        return
+
+    action = parts[1]
+    submission_id = int(parts[2])
+    try:
+        await review_submission(callback.from_user.id, submission_id, action)
+    except Exception:
+        logger.exception(
+            "Failed reviewing event submission %s by Telegram admin %s",
+            submission_id,
+            callback.from_user.id,
+        )
+        await callback.answer(
+            "Не удалось обработать заявку. Возможно, она уже рассмотрена.",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer(
+        "Событие добавлено." if action == "approve" else "Заявка отклонена."
+    )
+    if callback.message is not None:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramAPIError:
+            logger.exception(
+                "Failed removing reviewed event submission buttons: submission_id=%s",
+                submission_id,
+            )
 
 
 @router.message(Command("find_socials"))
