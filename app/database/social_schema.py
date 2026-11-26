@@ -63,16 +63,38 @@ async def ensure_social_schema(engine: AsyncEngine) -> None:
 		END $$
 		""",
 		"""
-		CREATE TABLE IF NOT EXISTS social_posts (
-			id BIGSERIAL PRIMARY KEY,
-			source_id BIGINT NOT NULL REFERENCES artist_social_sources (id) ON DELETE CASCADE,
-			external_id TEXT NOT NULL,
-			title TEXT NOT NULL,
-			url TEXT NOT NULL,
-			published_at TIMESTAMPTZ,
-			posted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-			UNIQUE (source_id, external_id)
-		)
+		DO $$
+		BEGIN
+			IF to_regclass('social_posts') IS NOT NULL THEN
+				UPDATE news AS n
+				SET source_url = s.profile_url,
+					external_id = p.external_id,
+					notification_sent_at = COALESCE(n.notification_sent_at, p.posted_at)
+				FROM social_posts p
+				JOIN artist_social_sources s ON s.id = p.source_id
+				WHERE n.event_id = s.event_id
+				  AND n.url = p.url
+				  AND n.platform IS NOT NULL
+				  AND n.source_url IS NULL
+				  AND n.external_id IS NULL;
+
+				INSERT INTO news (
+					event_id, title, url, platform, published_at,
+					source_url, external_id, notification_sent_at
+				)
+				SELECT
+					s.event_id, p.title, p.url, s.platform, p.published_at,
+					s.profile_url, p.external_id, p.posted_at
+				FROM social_posts p
+				JOIN artist_social_sources s ON s.id = p.source_id
+				WHERE NOT EXISTS (
+					SELECT 1
+					FROM news n
+					WHERE n.event_id = s.event_id AND n.url = p.url
+				)
+				ON CONFLICT (event_id, source_url, external_id) DO NOTHING;
+			END IF;
+		END $$
 		""",
 		"""
 		CREATE TABLE IF NOT EXISTS social_sync_state (

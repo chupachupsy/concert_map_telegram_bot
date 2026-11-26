@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import feedparser
 from aiogram import Bot
@@ -10,6 +10,10 @@ from sqlalchemy import text
 
 from app.database.database import SessionLocal
 from app.services.social_discovery_service import sync_backend_artist_socials
+from app.services.social_post_service import (
+	mark_social_post_notified,
+	reserve_social_post,
+)
 from app.services.social_telegram_service import check_telegram_sources
 
 logger = logging.getLogger(__name__)
@@ -33,11 +37,14 @@ def _parse_feed(content: bytes) -> list[SocialPost]:
 		external_id = entry.get("id") or url
 		published_at = None
 		if entry.get("published_parsed"):
-			published_at = datetime(*entry.published_parsed[:6])
+			published_at = datetime(
+				*entry.published_parsed[:6],
+				tzinfo=timezone.utc,
+			)
 		posts.append(
 			SocialPost(
 				external_id=external_id,
-				title=entry.get("title", "Новая публикация"),
+				title=entry.get("title") or "Новая публикация",
 				url=url,
 				published_at=published_at,
 			)
@@ -51,18 +58,6 @@ async def _load_feed(session: ClientSession, feed_url: str) -> list[SocialPost]:
 		return _parse_feed(await response.read())
 
 
-async def _forget_failed_post(source_id: int, external_id: str) -> None:
-	async with SessionLocal() as session:
-		await session.execute(
-			text(
-				"DELETE FROM social_posts "
-				"WHERE source_id = :source_id AND external_id = :external_id"
-			),
-			{"source_id": source_id, "external_id": external_id},
-		)
-		await session.commit()
-
-
 async def check_social_sources(bot: Bot) -> None:
 	await sync_backend_artist_socials()
 	await check_telegram_sources(bot)
@@ -70,7 +65,7 @@ async def check_social_sources(bot: Bot) -> None:
 		result = await session.execute(
 			text(
 				"""
-				SELECT s.id, s.platform, s.feed_url,
+				SELECT s.id, s.event_id, s.platform, s.feed_url,
 					g.telegram_chat_id AS group_chat_id
 				FROM artist_social_sources s
 				JOIN events e ON e.id = s.event_id
@@ -111,40 +106,23 @@ async def check_social_sources(bot: Bot) -> None:
 				await session.commit()
 
 			for post in reversed(posts):
-				async with SessionLocal() as session:
-					inserted = await session.execute(
-						text(
-							"""
-							INSERT INTO social_posts
-							(source_id, external_id, title, url, published_at)
-							VALUES (:source_id, :external_id, :title, :url, :published_at)
-							ON CONFLICT (source_id, external_id) DO NOTHING
-							RETURNING id
-							"""
-						),
-						{
-							"source_id": source["id"],
-							"external_id": post.external_id,
-							"title": post.title[:1000],
-							"url": post.url,
-							"published_at": post.published_at,
-						},
-					)
-					is_new = inserted.scalar_one_or_none() is not None
-					await session.commit()
-
-				if not is_new:
+				news_id = await reserve_social_post(
+					source_id=source["id"],
+					event_id=source["event_id"],
+					external_id=post.external_id,
+					title=post.title[:1000],
+					url=post.url,
+					published_at=post.published_at,
+				)
+				if news_id is None:
 					continue
 
-				try:
-					await bot.send_message(
-						chat_id=source["group_chat_id"],
-						text=f"Новая публикация ({source['platform']}):\n{post.url}",
-						disable_web_page_preview=True,
-					)
-				except Exception:
-					await _forget_failed_post(source["id"], post.external_id)
-					raise
+				await bot.send_message(
+					chat_id=source["group_chat_id"],
+					text=f"Новая публикация ({source['platform']}):\n{post.url}",
+					disable_web_page_preview=True,
+				)
+				await mark_social_post_notified(news_id)
 
 
 async def social_monitor_loop(bot: Bot, interval_seconds: int) -> None:

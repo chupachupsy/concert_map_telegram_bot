@@ -3,14 +3,19 @@ import logging
 from datetime import datetime
 
 from aiohttp import web
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import text
 
 from app.config import TELEGRAM_GROUP_SERVICE_TOKEN
+from app.database.database import SessionLocal
 from app.services.concert_service import Concert
 from app.services.telegram_group_service import create_concert_group
 
 
 logger = logging.getLogger(__name__)
+TELEGRAM_BOT_APP_KEY = web.AppKey("telegram_bot", Bot)
 
 
 class CreateTelegramGroupRequest(BaseModel):
@@ -23,12 +28,7 @@ class CreateTelegramGroupRequest(BaseModel):
 
 
 async def create_group(request: web.Request) -> web.Response:
-	expected_token = TELEGRAM_GROUP_SERVICE_TOKEN
-	provided_token = request.headers.get("X-Internal-Token", "")
-	if not expected_token or not hmac.compare_digest(
-		provided_token.encode("utf-8"),
-		expected_token.encode("utf-8"),
-	):
+	if not _authorized(request):
 		return web.json_response({"detail": "Unauthorized"}, status=401)
 
 	try:
@@ -66,7 +66,78 @@ async def create_group(request: web.Request) -> web.Response:
 	return web.json_response({"telegram_chat_id": chat_id, "invite_url": invite_url})
 
 
-def create_group_http_app() -> web.Application:
+def _authorized(request: web.Request) -> bool:
+	expected_token = TELEGRAM_GROUP_SERVICE_TOKEN
+	provided_token = request.headers.get("X-Internal-Token", "")
+	return bool(
+		expected_token
+		and hmac.compare_digest(
+			provided_token.encode("utf-8"),
+			expected_token.encode("utf-8"),
+		)
+	)
+
+
+async def get_group_info(request: web.Request) -> web.Response:
+	if not _authorized(request):
+		return web.json_response({"detail": "Unauthorized"}, status=401)
+
+	group_id = int(request.match_info["group_id"])
+	async with SessionLocal() as session:
+		result = await session.execute(
+			text(
+				"""
+				SELECT id, event_id, telegram_chat_id, telegram_invite_url
+				FROM groups
+				WHERE id = :group_id
+				"""
+			),
+			{"group_id": group_id},
+		)
+		group = result.mappings().one_or_none()
+
+	if group is None:
+		return web.json_response({"detail": "Group not found"}, status=404)
+	if group["telegram_chat_id"] is None:
+		return web.json_response(
+			{"detail": "Telegram group is not configured"},
+			status=409,
+		)
+
+	bot = request.app[TELEGRAM_BOT_APP_KEY]
+	try:
+		chat = await bot.get_chat(group["telegram_chat_id"])
+		member_count = await bot.get_chat_member_count(
+			chat_id=group["telegram_chat_id"],
+		)
+	except TelegramAPIError:
+		logger.exception(
+			"Failed loading Telegram group info for group_id=%s",
+			group_id,
+		)
+		return web.json_response(
+			{"detail": "Could not load Telegram group information"},
+			status=502,
+		)
+
+	return web.json_response(
+		{
+			"group_id": group["id"],
+			"event_id": group["event_id"],
+			"title": chat.title,
+			"username": chat.username,
+			"invite_url": group["telegram_invite_url"],
+			"member_count": member_count,
+		}
+	)
+
+
+def create_group_http_app(bot: Bot) -> web.Application:
 	app = web.Application(client_max_size=16 * 1024)
+	app[TELEGRAM_BOT_APP_KEY] = bot
 	app.router.add_post("/internal/groups", create_group)
+	app.router.add_get(
+		"/internal/groups/{group_id:\\d+}",
+		get_group_info,
+	)
 	return app

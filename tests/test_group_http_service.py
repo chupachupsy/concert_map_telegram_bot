@@ -2,7 +2,9 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from aiohttp import web
 import app.services.group_http_service as group_http_service
 
 
@@ -71,3 +73,61 @@ def test_internal_endpoint_creates_group_with_event_artist_and_invite(monkeypatc
         "Arena",
     )
     assert concert.date == datetime(2026, 10, 16, tzinfo=timezone.utc)
+
+
+def test_internal_group_info_returns_live_telegram_member_count(monkeypatch):
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return {
+                "id": 17,
+                "event_id": 7,
+                "telegram_chat_id": -123,
+                "telegram_invite_url": "https://t.me/+invite",
+            }
+
+    class DummySessionManager:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        async def execute(self, *_args, **_kwargs):
+            return FakeResult()
+
+    bot = SimpleNamespace(
+        get_chat=AsyncMock(
+            return_value=SimpleNamespace(title="Concert group", username="concert")
+        ),
+        get_chat_member_count=AsyncMock(return_value=24),
+    )
+    app = web.Application()
+    app[group_http_service.TELEGRAM_BOT_APP_KEY] = bot
+    request = SimpleNamespace(
+        headers={"X-Internal-Token": "secret"},
+        app=app,
+        match_info={"group_id": "17"},
+    )
+    monkeypatch.setattr(group_http_service, "TELEGRAM_GROUP_SERVICE_TOKEN", "secret")
+    monkeypatch.setattr(
+        group_http_service,
+        "SessionLocal",
+        lambda: DummySessionManager(),
+    )
+
+    response = asyncio.run(group_http_service.get_group_info(request))
+
+    assert response.status == 200
+    assert json.loads(response.text) == {
+        "group_id": 17,
+        "event_id": 7,
+        "title": "Concert group",
+        "username": "concert",
+        "invite_url": "https://t.me/+invite",
+        "member_count": 24,
+    }
+    bot.get_chat.assert_awaited_once_with(-123)
+    bot.get_chat_member_count.assert_awaited_once_with(chat_id=-123)

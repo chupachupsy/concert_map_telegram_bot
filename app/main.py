@@ -37,7 +37,7 @@ async def main():
     group_service_runner = None
     try:
         if TELEGRAM_GROUP_SERVICE_TOKEN:
-            group_service_runner = web.AppRunner(create_group_http_app())
+            group_service_runner = web.AppRunner(create_group_http_app(bot))
             await group_service_runner.setup()
             group_service_site = web.TCPSite(
                 group_service_runner,

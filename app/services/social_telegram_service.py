@@ -9,6 +9,10 @@ from telethon import TelegramClient
 from telethon.tl.types import Message as TelegramMessage
 
 from app.database.database import SessionLocal
+from app.services.social_post_service import (
+	mark_social_post_notified,
+	reserve_social_post,
+)
 from app.services.telegram_client_service import (
 	create_telegram_client,
 	telegram_session_lock,
@@ -41,7 +45,7 @@ async def _get_telegram_sources() -> list[dict]:
 		result = await session.execute(
 			text(
 				"""
-				SELECT s.id AS source_id, s.profile_url,
+				SELECT s.id AS source_id, s.event_id, s.profile_url,
 					g.telegram_chat_id AS group_chat_id
 				FROM artist_social_sources s
 				JOIN events e ON e.id = s.event_id
@@ -58,66 +62,38 @@ async def _get_telegram_sources() -> list[dict]:
 		return [dict(row) for row in result.mappings().all()]
 
 
-async def _reserve_message(source_id: int, message: TelegramMessage) -> bool:
-	post_url = None
+async def _reserve_message(source_id: int, message: TelegramMessage) -> int | None:
 	message_text = message.message or "Telegram channel post"
 	async with SessionLocal() as session:
-		source = (
-			await session.execute(
-				text(
-					"""
-					SELECT profile_url
-					FROM artist_social_sources
-					WHERE id = :source_id AND is_active
-					"""
-				),
-				{"source_id": source_id},
-			)
-		).scalar_one_or_none()
-		if source is None:
-			return False
-		username = _channel_username(source)
-		if username:
-			post_url = f"https://t.me/{username}/{message.id}"
-		else:
-			logger.warning(
-				"Skipping Telegram post from non-public source: source_id=%s",
-				source_id,
-			)
-			return False
-
-		inserted = await session.execute(
+		source = await session.execute(
 			text(
 				"""
-				INSERT INTO social_posts
-				(source_id, external_id, title, url, published_at)
-				VALUES (:source_id, :external_id, :title, :url, :published_at)
-				ON CONFLICT (source_id, external_id) DO NOTHING
-				RETURNING id
+				SELECT profile_url, event_id
+				FROM artist_social_sources
+				WHERE id = :source_id AND is_active
 				"""
 			),
-			{
-				"source_id": source_id,
-				"external_id": str(message.id),
-				"title": message_text[:1000],
-				"url": post_url,
-				"published_at": message.date,
-			},
+			{"source_id": source_id},
 		)
-		await session.commit()
-		return inserted.scalar_one_or_none() is not None
-
-
-async def _forget_failed_forward(source_id: int, message_id: int) -> None:
-	async with SessionLocal() as session:
-		await session.execute(
-			text(
-				"DELETE FROM social_posts "
-				"WHERE source_id = :source_id AND external_id = :external_id"
-			),
-			{"source_id": source_id, "external_id": str(message_id)},
+		source = source.mappings().one_or_none()
+	if source is None:
+		return None
+	username = _channel_username(source["profile_url"])
+	if not username:
+		logger.warning(
+			"Skipping Telegram post from non-public source: source_id=%s",
+			source_id,
 		)
-		await session.commit()
+		return None
+
+	return await reserve_social_post(
+		source_id=source_id,
+		event_id=source["event_id"],
+		external_id=str(message.id),
+		title=message_text[:1000],
+		url=f"https://t.me/{username}/{message.id}",
+		published_at=message.date,
+	)
 
 
 async def _advance_cursor(source_id: int, message_id: int) -> None:
@@ -144,7 +120,8 @@ async def _forward_message(
 	source_id: int,
 	message: TelegramMessage,
 ) -> None:
-	if not await _reserve_message(source_id, message):
+	news_id = await _reserve_message(source_id, message)
+	if news_id is None:
 		return
 	try:
 		await bot.forward_message(
@@ -167,17 +144,11 @@ async def _forward_message(
 			text_to_send = f"{post_text}\n\nОригинал: {post_url}"
 		else:
 			text_to_send = f"Новая публикация в Telegram:\n{post_url}"
-		try:
-			await bot.send_message(
-				chat_id=destination_chat_id,
-				text=text_to_send,
-			)
-		except Exception:
-			await _forget_failed_forward(source_id, message.id)
-			raise
-	except Exception:
-		await _forget_failed_forward(source_id, message.id)
-		raise
+		await bot.send_message(
+			chat_id=destination_chat_id,
+			text=text_to_send,
+		)
+	await mark_social_post_notified(news_id)
 
 
 async def _initialize_cursor(
