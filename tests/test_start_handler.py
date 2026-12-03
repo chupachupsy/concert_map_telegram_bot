@@ -134,3 +134,197 @@ def test_failed_promotion_releases_first_member_claim(monkeypatch):
 	leave_creator.assert_not_awaited()
 	event.bot.send_message.assert_awaited_once()
 	assert event.bot.send_message.await_args.kwargs["chat_id"] == -100123
+
+
+def test_group_settings_parser_accepts_existing_group_fields():
+	changes, title = start_handler._parse_group_settings(
+		[
+			"departure_city=New York",
+			"shared_accommodation=true",
+			"average_age=25-34",
+			"max_people_count=12",
+			"title=Concert group",
+		]
+	)
+
+	assert changes == {
+		"departure_city": "New York",
+		"shared_accommodation": True,
+		"average_age": "25-34",
+		"max_people_count": 12,
+	}
+	assert title == "Concert group"
+
+
+def test_group_settings_parser_rejects_unknown_and_invalid_values():
+	for parts in (["role=admin"], ["max_people_count=0"], ["shared_accommodation=maybe"]):
+		try:
+			start_handler._parse_group_settings(parts)
+		except ValueError:
+			pass
+		else:
+			raise AssertionError(f"Expected invalid settings to be rejected: {parts}")
+
+
+def test_group_owner_can_update_group_fields_and_telegram_title(monkeypatch):
+	message = SimpleNamespace(
+		text=(
+			'/set_group departure_city="New York" shared_accommodation=true '
+			'average_age="25-34" max_people_count=12 title="Concert group"'
+		),
+		chat=SimpleNamespace(type="supergroup", id=-100123),
+		from_user=SimpleNamespace(id=55),
+		answer=AsyncMock(),
+		bot=SimpleNamespace(
+			get_chat_member=AsyncMock(
+				return_value=SimpleNamespace(status=ChatMemberStatus.ADMINISTRATOR)
+			),
+			set_chat_title=AsyncMock(),
+		),
+	)
+	group = {
+		"id": 7,
+		"event_id": 8,
+		"departure_city": None,
+		"shared_accommodation": False,
+		"average_age": None,
+		"max_people_count": None,
+		"current_people_count": 3,
+	}
+	get_owned = AsyncMock(return_value=group)
+	update = AsyncMock(return_value=True)
+	monkeypatch.setattr(start_handler, "get_owned_group", get_owned)
+	monkeypatch.setattr(start_handler, "update_owned_group", update)
+
+	asyncio.run(start_handler.set_group_handler(message))
+
+	get_owned.assert_awaited_once_with(-100123, 55)
+	update.assert_awaited_once_with(
+		-100123,
+		55,
+		{
+			"departure_city": "New York",
+			"shared_accommodation": True,
+			"average_age": "25-34",
+			"max_people_count": 12,
+		},
+	)
+	message.bot.set_chat_title.assert_awaited_once_with(
+		chat_id=-100123,
+		title="Concert group",
+	)
+	assert "обновлены" in message.answer.await_args.args[0]
+
+
+def test_group_owner_cannot_set_limit_below_current_member_count(monkeypatch):
+	message = SimpleNamespace(
+		text="/set_group max_people_count=2",
+		chat=SimpleNamespace(type="supergroup", id=-100123),
+		from_user=SimpleNamespace(id=55),
+		answer=AsyncMock(),
+		bot=SimpleNamespace(
+			get_chat_member=AsyncMock(
+				return_value=SimpleNamespace(status=ChatMemberStatus.ADMINISTRATOR)
+			)
+		),
+	)
+	group = {
+		"id": 7,
+		"event_id": 8,
+		"departure_city": None,
+		"shared_accommodation": False,
+		"average_age": None,
+		"max_people_count": None,
+		"current_people_count": 3,
+	}
+	monkeypatch.setattr(start_handler, "get_owned_group", AsyncMock(return_value=group))
+	update = AsyncMock(return_value=True)
+	monkeypatch.setattr(start_handler, "update_owned_group", update)
+
+	asyncio.run(start_handler.set_group_handler(message))
+
+	update.assert_not_awaited()
+	assert "меньше текущего" in message.answer.await_args.args[0]
+
+
+def test_group_owner_can_add_source_for_associated_event(monkeypatch):
+	class DummySession:
+		async def __aenter__(self):
+			return self
+
+		async def __aexit__(self, _exc_type, _exc, _tb):
+			return False
+
+	message = SimpleNamespace(
+		text="/add_social instagram https://instagram.com/artist https://feeds.example/artist.xml",
+		chat=SimpleNamespace(type="supergroup", id=-100123),
+		from_user=SimpleNamespace(id=55),
+		answer=AsyncMock(),
+		bot=SimpleNamespace(
+			get_chat_member=AsyncMock(
+				return_value=SimpleNamespace(status=ChatMemberStatus.ADMINISTRATOR)
+			)
+		),
+	)
+	group = {
+		"id": 7,
+		"event_id": 8,
+		"departure_city": None,
+		"shared_accommodation": False,
+		"average_age": None,
+		"max_people_count": None,
+		"current_people_count": 1,
+	}
+	monkeypatch.setattr(start_handler, "get_owned_group", AsyncMock(return_value=group))
+	monkeypatch.setattr(start_handler, "SessionLocal", DummySession)
+	monkeypatch.setattr(
+		start_handler,
+		"get_concert",
+		AsyncMock(return_value=SimpleNamespace(id=8, artist_name="Artist")),
+	)
+	add_source = AsyncMock(return_value=True)
+	monkeypatch.setattr(start_handler, "add_social_source", add_source)
+
+	asyncio.run(start_handler.add_social_handler(message))
+
+	add_source.assert_awaited_once_with(
+		8,
+		"instagram",
+		"https://instagram.com/artist",
+		"https://feeds.example/artist.xml",
+	)
+	assert "Соцсеть сохранена" in message.answer.await_args.args[0]
+
+
+def test_bot_removal_clears_telegram_group_reference(monkeypatch):
+	event = SimpleNamespace(
+		chat=SimpleNamespace(type="supergroup", id=-100123),
+		new_chat_member=SimpleNamespace(
+			status=ChatMemberStatus.LEFT,
+			is_member=False,
+			user=SimpleNamespace(is_bot=True),
+		),
+	)
+	clear = AsyncMock(return_value=[7])
+	monkeypatch.setattr(start_handler, "clear_unreachable_group", clear)
+
+	asyncio.run(start_handler.bot_group_membership_changed_handler(event))
+
+	clear.assert_awaited_once_with(-100123)
+
+
+def test_bot_removal_handler_ignores_other_members(monkeypatch):
+	event = SimpleNamespace(
+		chat=SimpleNamespace(type="supergroup", id=-100123),
+		new_chat_member=SimpleNamespace(
+			status=ChatMemberStatus.LEFT,
+			is_member=False,
+			user=SimpleNamespace(is_bot=False),
+		),
+	)
+	clear = AsyncMock()
+	monkeypatch.setattr(start_handler, "clear_unreachable_group", clear)
+
+	asyncio.run(start_handler.bot_group_membership_changed_handler(event))
+
+	clear.assert_not_awaited()

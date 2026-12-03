@@ -1,4 +1,5 @@
 import logging
+import shlex
 
 from aiogram import Router
 from aiogram.filters import Command, CommandStart
@@ -24,7 +25,10 @@ from app.services.social_source_service import (
 )
 from app.services.telegram_admin_service import (
     claim_first_group_admin,
+    clear_unreachable_group,
+    get_owned_group,
     release_first_group_admin_claim,
+    update_owned_group,
 )
 from app.services.telegram_group_service import (
     leave_concert_group_as_creator,
@@ -36,6 +40,121 @@ from app.services.telegram_moderation_service import (
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+def _is_group_chat(message: Message) -> bool:
+    return message.chat.type in {"group", "supergroup"}
+
+
+async def _owned_group_for_message(message: Message) -> dict | None:
+    if not _is_group_chat(message) or message.from_user is None:
+        await message.answer("Команда доступна владельцу только внутри его группы.")
+        return None
+
+    group = await get_owned_group(message.chat.id, message.from_user.id)
+    if group is None:
+        await message.answer(
+            "Управлять настройками может только участник, которого бот назначил "
+            "владельцем этой группы."
+        )
+        return None
+
+    try:
+        member = await message.bot.get_chat_member(
+            chat_id=message.chat.id,
+            user_id=message.from_user.id,
+        )
+    except TelegramAPIError:
+        logger.exception(
+            "Failed checking group owner status: chat_id=%s user_id=%s",
+            message.chat.id,
+            message.from_user.id,
+        )
+        await message.answer("Не удалось проверить права в Telegram-группе.")
+        return None
+
+    if member.status not in {
+        ChatMemberStatus.ADMINISTRATOR,
+        ChatMemberStatus.CREATOR,
+    }:
+        await message.answer("Для этой команды нужны права владельца группы.")
+        return None
+    return group
+
+
+async def _source_command_context(
+	message: Message,
+	parts: list[str],
+	*,
+	private_parts: int,
+	group_parts: int,
+	usage: str,
+) -> tuple[int, list[str]] | None:
+    if message.chat.type == "private":
+        if message.from_user is None or message.from_user.id not in TELEGRAM_ADMIN_IDS:
+            await message.answer("Команда доступна администраторам или владельцу группы.")
+            return None
+        if len(parts) != private_parts or not parts[1].isdigit():
+            await message.answer(usage)
+            return None
+        return int(parts[1]), parts[2:]
+
+    group = await _owned_group_for_message(message)
+    if group is None:
+        return None
+    if len(parts) != group_parts:
+        await message.answer(usage)
+        return None
+    return group["event_id"], parts[1:]
+
+
+def _parse_group_settings(parts: list[str]) -> tuple[dict[str, object], str | None]:
+    changes: dict[str, object] = {}
+    title = None
+    for part in parts:
+        key, separator, value = part.partition("=")
+        if not separator or not value:
+            raise ValueError("Каждый параметр должен быть задан в формате имя=значение.")
+        if key in changes or key == "title" and title is not None:
+            raise ValueError(f"Параметр {key} указан больше одного раза.")
+        if key == "title":
+            if len(value) > 128:
+                raise ValueError("Название Telegram-группы должно быть не длиннее 128 символов.")
+            title = value
+        elif key == "departure_city":
+            changes[key] = None if value.lower() in {"none", "null"} else value
+        elif key == "average_age":
+            changes[key] = None if value.lower() in {"none", "null"} else value
+        elif key == "shared_accommodation":
+            boolean_values = {
+                "true": True,
+                "yes": True,
+                "1": True,
+                "on": True,
+                "false": False,
+                "no": False,
+                "0": False,
+                "off": False,
+            }
+            parsed = boolean_values.get(value.lower())
+            if parsed is None:
+                raise ValueError("shared_accommodation должен быть true или false.")
+            changes[key] = parsed
+        elif key == "max_people_count":
+            if value.lower() in {"none", "null"}:
+                changes[key] = None
+            else:
+                try:
+                    max_people_count = int(value)
+                except ValueError as error:
+                    raise ValueError(
+                        "max_people_count должен быть положительным числом или none."
+                    ) from error
+                if max_people_count < 1 or max_people_count > 2147483647:
+                    raise ValueError("max_people_count должен быть в диапазоне от 1 до 2147483647.")
+                changes[key] = max_people_count
+        else:
+            raise ValueError(f"Неизвестный параметр: {key}.")
+    return changes, title
 
 
 def _submission_keyboard(submission_id: int) -> InlineKeyboardMarkup:
@@ -142,11 +261,20 @@ async def find_socials_handler(message: Message):
     if not message.text:
         return
     parts = message.text.split()
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Использование: /find_socials ID_КОНЦЕРТА")
+    context = await _source_command_context(
+        message,
+        parts,
+        private_parts=2,
+        group_parts=1,
+        usage=(
+            "Использование в личном чате: /find_socials ID_КОНЦЕРТА; "
+            "в группе: /find_socials"
+        ),
+    )
+    if context is None:
         return
 
-    concert_id = int(parts[1])
+    concert_id, _ = context
     async with SessionLocal() as session:
         concert = await get_concert(session, concert_id)
     if concert is None:
@@ -177,97 +305,231 @@ async def find_socials_handler(message: Message):
 
 @router.message(Command("add_social"))
 async def add_social_handler(message: Message):
-    if not message.text:
-        return
-    parts = message.text.split()
-    if len(parts) < 4 or len(parts) > 5:
-        await message.answer(
-            "Использование:\n"
-            "/add_social ID платформа ссылка_на_профиль [ссылка_на_RSS]"
-        )
-        return
+	if not message.text:
+		return
+	parts = message.text.split()
+	if message.chat.type == "private":
+		if message.from_user is None or message.from_user.id not in TELEGRAM_ADMIN_IDS:
+			await message.answer("Команда доступна администраторам или владельцу группы.")
+			return
+		if len(parts) not in {4, 5} or not parts[1].isdigit():
+			await message.answer(
+				"Использование в личном чате: /add_social ID платформа ссылка_на_профиль [ссылка_на_RSS]\n"
+				"В группе: /add_social платформа ссылка_на_профиль [ссылка_на_RSS]"
+			)
+			return
+		concert_id = int(parts[1])
+		source_parts = parts[2:]
+	else:
+		group = await _owned_group_for_message(message)
+		if group is None:
+			return
+		if len(parts) not in {3, 4}:
+			await message.answer(
+				"Использование: /add_social платформа ссылка_на_профиль [ссылка_на_RSS]"
+			)
+			return
+		concert_id = group["event_id"]
+		source_parts = parts[1:]
 
-    if not parts[1].isdigit():
-        await message.answer("ID концерта должен быть числом.")
-        return
-    concert_id = int(parts[1])
-    async with SessionLocal() as session:
-        concert = await get_concert(session, concert_id)
-    if concert is None:
-        await message.answer("Концерт не найден.")
-        return
+	async with SessionLocal() as session:
+		concert = await get_concert(session, concert_id)
+	if concert is None:
+		await message.answer("Событие не найдено.")
+		return
 
-    saved = await add_social_source(
-        concert_id,
-        parts[2].lower(),
-        parts[3],
-        parts[4] if len(parts) == 5 else None,
-    )
-    if not saved:
-        await message.answer(
-            "Не удалось сохранить соцсеть: проверьте платформу и ссылку на профиль. "
-            "Пример: /add_social 1 youtube https://www.youtube.com/@artist"
-        )
-        return
-    await message.answer("Соцсеть сохранена. Если указан RSS, бот начнёт мониторинг.")
+	saved = await add_social_source(
+		concert_id,
+		source_parts[0].lower(),
+		source_parts[1],
+		source_parts[2] if len(source_parts) == 3 else None,
+	)
+	if not saved:
+		await message.answer(
+			"Не удалось сохранить соцсеть: проверьте платформу и ссылку на профиль."
+		)
+		return
+	await message.answer("Соцсеть сохранена. Если указан RSS, бот начнёт мониторинг.")
 
 
 @router.message(Command("delete_social"))
 async def delete_social_handler(message: Message):
-    if not message.text:
-        return
-    parts = message.text.split()
-    if len(parts) != 4:
-        await message.answer(
-            "Использование:\n"
-            "/delete_social ID_КОНЦЕРТА платформа ссылка_на_профиль"
-        )
-        return
+	if not message.text:
+		return
+	context = await _source_command_context(
+		message,
+		message.text.split(),
+		private_parts=4,
+		group_parts=3,
+		usage=(
+			"Использование в личном чате: /delete_social ID_КОНЦЕРТА платформа ссылка_на_профиль\n"
+			"В группе: /delete_social платформа ссылка_на_профиль"
+		),
+	)
+	if context is None:
+		return
+	event_id, source_parts = context
 
-    if not parts[1].isdigit():
-        await message.answer("ID концерта должен быть числом.")
-        return
+	deleted = await delete_social_source(
+		event_id,
+		source_parts[0].lower(),
+		source_parts[1],
+	)
+	if not deleted:
+		await message.answer("Такой источник не найден или URL не соответствует платформе.")
+		return
 
-    deleted = await delete_social_source(
-        int(parts[1]),
-        parts[2].lower(),
-        parts[3],
-    )
-    if not deleted:
-        await message.answer("Такой источник не найден или URL не соответствует платформе.")
-        return
-
-    await message.answer("Источник удалён из списка соцсетей концерта.")
+	await message.answer("Источник удалён из списка соцсетей события.")
 
 
 @router.message(Command("list_socials"))
 async def list_socials_handler(message: Message):
-    if not message.text:
+	if not message.text:
+		return
+	context = await _source_command_context(
+		message,
+		message.text.split(),
+		private_parts=2,
+		group_parts=1,
+		usage=(
+			"Использование в личном чате: /list_socials ID_КОНЦЕРТА; "
+			"в группе: /list_socials"
+		),
+	)
+	if context is None:
+		return
+	event_id, _ = context
+
+	sources = await list_social_sources(event_id)
+	if not sources:
+		await message.answer("Для этого события соцсети не добавлены.")
+		return
+	lines = [
+		f"{source['platform']} ({source['status']}): {source['profile_url']}\n"
+		f"RSS: {source['feed_url'] or 'не указан'}\n"
+		f"Последняя проверка: {source['last_checked_at'] or 'ещё не выполнялась'}"
+		for source in sources
+	]
+	await message.answer("\n\n".join(lines))
+
+
+@router.message(Command("group_settings"))
+async def group_settings_handler(message: Message):
+    group = await _owned_group_for_message(message)
+    if group is None:
         return
-    parts = message.text.split()
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("Использование: /list_socials ID_КОНЦЕРТА")
+    try:
+        chat = await message.bot.get_chat(message.chat.id)
+    except TelegramAPIError:
+        logger.exception("Failed loading Telegram group title: chat_id=%s", message.chat.id)
+        await message.answer("Не удалось загрузить параметры группы.")
         return
 
-    sources = await list_social_sources(int(parts[1]))
-    if not sources:
-        await message.answer("Для этого концерта соцсети не добавлены.")
+    await message.answer(
+        "Параметры группы:\n"
+        f"Название: {chat.title or 'не задано'}\n"
+        f"Город отправления: {group['departure_city'] or 'не задан'}\n"
+        f"Совместное проживание: {'да' if group['shared_accommodation'] else 'нет'}\n"
+        f"Возраст: {group['average_age'] or 'не задан'}\n"
+        f"Лимит участников: {group['max_people_count'] or 'без лимита'}\n\n"
+        "Изменить: /set_group departure_city=\"Минск\" "
+        "shared_accommodation=true average_age=\"20-30\" "
+        "max_people_count=12 title=\"Название группы\".\n"
+        "Для очистки текстового параметра или лимита используйте none."
+    )
+
+
+@router.message(Command("set_group"))
+async def set_group_handler(message: Message):
+    if not message.text:
         return
-    lines = [
-        f"{source['platform']} ({source['status']}): {source['profile_url']}\n"
-        f"RSS: {source['feed_url'] or 'не указан'}\n"
-        f"Последняя проверка: {source['last_checked_at'] or 'ещё не выполнялась'}"
-        for source in sources
-    ]
-    await message.answer("\n\n".join(lines))
+    group = await _owned_group_for_message(message)
+    if group is None:
+        return
+
+    try:
+        parts = shlex.split(message.text.partition(" ")[2])
+        changes, title = _parse_group_settings(parts)
+    except ValueError as error:
+        await message.answer(
+            f"{error}\nПример: /set_group departure_city=\"Минск\" "
+            "shared_accommodation=false average_age=none "
+            "max_people_count=12 title=\"Название группы\""
+        )
+        return
+    if not changes and title is None:
+        await message.answer("Укажите хотя бы один параметр для изменения.")
+        return
+    max_people_count = changes.get("max_people_count")
+    if (
+        isinstance(max_people_count, int)
+        and max_people_count < group["current_people_count"]
+    ):
+        await message.answer(
+            "Лимит участников не может быть меньше текущего числа участников "
+            f"({group['current_people_count']})."
+        )
+        return
+    if message.from_user is None:
+        return
+
+    updated = await update_owned_group(
+        message.chat.id,
+        message.from_user.id,
+        changes,
+    ) if changes else True
+    if not updated:
+        await message.answer("Группа больше не привязана к этому Telegram-чату.")
+        return
+
+    if title is not None:
+        try:
+            await message.bot.set_chat_title(chat_id=message.chat.id, title=title)
+        except TelegramAPIError:
+            logger.exception(
+                "Updated ConcertMap group settings but Telegram title change failed: "
+                "chat_id=%s user_id=%s",
+                message.chat.id,
+                message.from_user.id,
+            )
+            await message.answer(
+                "Параметры группы сохранены, но не удалось изменить название "
+                "Telegram-группы. Проверьте права бота."
+            )
+            return
+
+    await message.answer("Параметры группы обновлены.")
 
 
 @router.message(CommandStart())
 async def start_handler(message: Message):
     await message.answer(
         "Группу для концерта можно создать на сайте: выберите мероприятие "
-        "и задайте параметры группы."
+        "и задайте параметры группы. После создания владелец может изменить их "
+        "командой /set_group."
     )
+
+
+@router.my_chat_member()
+async def bot_group_membership_changed_handler(event: ChatMemberUpdated):
+    if event.chat.type != "supergroup":
+        return
+    member = event.new_chat_member
+    if not member.user.is_bot:
+        return
+    if member.status not in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED} and not (
+        member.status == ChatMemberStatus.RESTRICTED and not member.is_member
+    ):
+        return
+
+    group_ids = await clear_unreachable_group(event.chat.id)
+    if group_ids:
+        logger.info(
+            "Cleared unreachable Telegram group metadata after bot removal: "
+            "chat_id=%s group_ids=%s",
+            event.chat.id,
+            group_ids,
+        )
 
 
 @router.chat_member()
